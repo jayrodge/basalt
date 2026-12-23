@@ -439,6 +439,14 @@ int main() {
         CHECK(has(j, "\"verdict\":\"fits\""));
         CHECK(has(j, "{\"device\":0,\"visible\":2,\"role\":\"main\""));
         CHECK(has(j, "{\"device\":3,\"visible\":5,\"role\":\"split\""));
+        // A rejected split can return before sizing any host allocations. Its available RAM still includes reclaim.
+        for (auto& card : a.cards) card.free = 8 * kGiB;
+        a.host_known = true;
+        a.host.available = a.host.host_available = 12 * kGiB;
+        reclaim(a, 8 * kGiB, 32 * kGiB);
+        const std::string refused = memory_json(sp, a);
+        CHECK(has(refused, "\"verdict\":\"no\""));
+        CHECK(has(refused, "\"available\":21474836480,\"reclaimed\":8589934592}"));
     }
     // peer over 4 cards: 2000 experts of 100 MiB dealt over three peers by their free memory, each within its room past
     // what it keeps and the reserve

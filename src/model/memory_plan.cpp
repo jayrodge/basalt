@@ -323,6 +323,8 @@ std::string memory_json(const ModelAdapter& adapter, MemoryAsk ask) {
     MemoryPlan plan;
     adapter.plan_memory(ask, plan);
     if (!plan.reason.empty()) return memory_null_json(plan.reason);
+    // A refused plan can return before sizing host allocations. Report the same reading that supplied reclaim.
+    plan.host.available = ask.host.available;
     for (size_t i = 0; i < plan.cards.size() && i < ask.cards.size(); ++i) {
         plan.cards[i].visible = ask.cards[i].visible;
         plan.cards[i].reclaimed = ask.cards[i].reclaimed;
