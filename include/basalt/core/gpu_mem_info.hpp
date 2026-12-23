@@ -118,7 +118,8 @@ inline void carveout_integrated_memory(size_t runtime_free, size_t runtime_total
 ///
 /// An integrated GPU with a carve-out in NVML uses `carveout_integrated_memory` so shared unified memory beyond the
 /// carve-out remains usable without exceeding physical RAM or commit headroom.
-inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+/// A replacement plan can supply the RAM available after the outgoing server exits.
+inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes, uint64_t planned_host = 0) {
     const cudaError_t e = cudaMemGetInfo(free_bytes, total_bytes);
     if (e != cudaSuccess) return e;
     if (!current_device_integrated()) {
@@ -132,14 +133,15 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
         }
         return e;
     }
+    const uint64_t host = planned_host ? planned_host : basalt::platform::available_memory();
     size_t own_free = 0, own_total = 0;
     if (nvml_device_memory(own_free, own_total)) {
-        carveout_integrated_memory(*free_bytes, *total_bytes, own_free, own_total, basalt::platform::available_memory(),
+        carveout_integrated_memory(*free_bytes, *total_bytes, own_free, own_total, host,
                                    basalt::platform::total_physical_memory(), basalt::platform::available_commit(),
                                    *free_bytes, *total_bytes);
         return e;
     }
-    *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, basalt::platform::available_memory());
+    *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, host);
     return e;
 }
 

@@ -14,8 +14,9 @@ void ModelAdapter::plan_memory(const MemoryAsk& ask, MemoryPlan& out) const {
     out.reason = std::string(arch()) + ": this model's start sizes its memory as it allocates, with no dry run";
 }
 
-void reclaim(CardRoom& r, uint64_t bytes) {
-    const uint64_t add = std::min<uint64_t>(bytes, r.total > r.free ? r.total - r.free : 0);
+void reclaim(CardRoom& r, uint64_t bytes, const platform::HostMemory* shared) {
+    const uint64_t limit = shared ? std::min({r.total, shared->cgroup_limit, shared->commit_available}) : r.total;
+    const uint64_t add = std::min(bytes, limit > r.free ? limit - r.free : 0);
     r.free += add;
     r.reclaimed += add;
 }

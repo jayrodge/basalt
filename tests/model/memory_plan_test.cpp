@@ -361,6 +361,9 @@ int main() {
         TierAsk tier;
         tier.set_host(a);
         CHECK(tier.cgroup_available == 2 * kGiB && tier.host_available == 3 * kGiB);
+        CardRoom r{0, 0, a.host.available, 16 * kGiB};
+        reclaim(r, kGiB, &a.host);   // the host record already reached the limit of the shared pool
+        CHECK(r.free == 2 * kGiB && r.reclaimed == 0);
     }
     // Freeing physical pages cannot raise the Windows commit ceiling.
     {
@@ -371,6 +374,9 @@ int main() {
         reclaim(a, 4 * kGiB, 16 * kGiB);
         CHECK(a.host_reclaimed == 0 && a.host.available == 512 * kMiB && a.host.pinnable == 512 * kMiB);
         CHECK(memory_json(planner, a) == before);
+        CardRoom r{0, 0, 384 * kMiB, 16 * kGiB};
+        reclaim(r, kGiB, &a.host);
+        CHECK(r.free == 512 * kMiB && r.reclaimed == 128 * kMiB);
     }
     // the planner reads its pack once for the asked plan and every plan of the largest-context search, and the answer is
     // the one it gives reading for each; a new ask reads again

@@ -473,19 +473,21 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     }
     const uint64_t host_bytes = basalt::program::reclaim_of(o.plan_reclaim, basalt::program::GpuReclaim::host);
     if (host_bytes) basalt::model::reclaim(ask, host_bytes, basalt::platform::total_physical_memory());
-    for (const basalt::model::GpuCards::Card& c : o.gpus.cards) {
+    for (basalt::model::GpuCards::Card& c : o.gpus.cards) {
         basalt::model::CardRoom r;
         r.device = c.device;
         r.visible = c.index;
         const basalt::core::OnDevice on(c.device);
         size_t free_b = 0, total_b = 0;
-        if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        const auto* shared = host_bytes && ask.host_known && basalt::core::current_device_integrated() ? &ask.host : nullptr;
+        if (basalt::core::gpu_mem_info(&free_b, &total_b, shared ? shared->available : 0) != cudaSuccess) {
             (void) cudaGetLastError();
             return basalt::model::memory_null_json(c.label + ": its free memory cannot be read");
         }
         r.free = free_b;
         r.total = total_b;
-        basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index));
+        basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index), shared);
+        if (shared) c.free = r.free;   // automatic split shares use the cards in the load request
         ask.cards.push_back(r);
     }
     if (!load_request(o, file, adapter, ask.req, err)) return basalt::model::memory_null_json(err);
