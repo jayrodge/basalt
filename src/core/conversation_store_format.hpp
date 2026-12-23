@@ -312,6 +312,7 @@ struct ConversationStore::Entry {
     std::vector<std::string> refs;            ///< the part files counted for it
     std::vector<Section> table;               ///< the file's sections (empty while queued)
     Header head{};
+    std::unique_ptr<Entry> previous;           ///< file and part references kept until a queued replacement is published
     std::shared_ptr<Job> job;                 ///< queued, not yet written
 };
 

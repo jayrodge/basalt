@@ -97,6 +97,117 @@ void shared_by_stores(const std::string& dir, uint64_t id) {
     remove_dir(dir);
 }
 
+// A single K/V piece keeps the sink and the directory scan on their first read buffer. A refresh
+// during the callback must not overwrite the verified bytes before the sink has consumed them.
+void replace_during_read(const std::string& dir, uint64_t id) {
+    const std::vector<int32_t> ids(300, 7);
+    const auto prompt = prompt_at(ids, ids.size());
+    SavedConversation x = image(ids, {});
+    x.kv.resize(1);
+    auto& k = x.kv.front();
+    k.v = k.k_scale = k.v_scale = k.pooled = {};
+    k.pooled_rows = 0;
+    Store st;
+    std::string err;
+    CHECK(st.open(dir, id, 1ull << 30, err) && st.write(source(x), err));
+    SavedConversation part;
+    std::unique_ptr<ConversationKvRead> kv;
+    CHECK(st.load(st.best(prompt.data(), prompt.size(), {}, true), part, err, &kv) && kv);
+    bool queued = false;
+    CHECK(kv && kv->read([&](size_t, int, uint64_t, const uint8_t* src, uint64_t n) {
+        const std::vector<uint8_t> before(src, src + n);
+        queued = st.put(SavedConversation(x), 1ull << 30);
+        st.flush();
+        return std::equal(before.begin(), before.end(), src);
+    }, err));
+    CHECK(queued);
+    remove_dir(dir);
+}
+
+// A replacement needs space for both the old file and the queued image. Two lazy reads across
+// consecutive replacements keep two different files charged until their respective descriptors close.
+void replacement_budget(const std::string& dir, uint64_t id) {
+    const std::vector<int32_t> ids(300, 7);
+    const auto prompt = prompt_at(ids, ids.size());
+    const auto x = image(ids, {});
+    constexpr uint64_t cap = 1ull << 30;
+    std::string err;
+    {
+        Store st;
+        CHECK(st.open(dir, id, cap, err) && st.write(source(x), err));
+    }
+    const auto bytes = dir_bytes(dir);
+    {
+        Store st;
+        CHECK(st.open(dir, id, bytes + SavedConversation(x).bytes() - 1, err));
+        CHECK(!st.put(SavedConversation(x), cap));
+        CHECK(st.stats().evicted == 0 && st.stats().refused_budget == 1 && st.holds(ids, {}, true));
+    }
+    {
+        Store st;
+        CHECK(st.open(dir, id, cap, err));
+        SavedConversation part;
+        std::unique_ptr<ConversationKvRead> first, second;
+        for (auto* reader : {&first, &second}) {
+            CHECK(st.load(st.best(prompt.data(), prompt.size(), {}, true), part, err, reader) && *reader);
+            CHECK(st.put(SavedConversation(x), cap));
+            st.flush();
+            if (st.stats().dropped) break;   // some platforms cannot replace an open file
+        }
+        if (st.stats().written == 2) {
+            CHECK(st.stats().counted == 3 * bytes);
+            first.reset();
+            CHECK(st.stats().counted == 2 * bytes);
+            second.reset();
+            CHECK(st.stats().counted == bytes);
+        }
+    }
+    remove_dir(dir);
+}
+
+// A peer can replace a pending save's file without changing its name, size or modification time.
+// A failed save must find the peer's blocks. A successful one must recreate the blocks the peer removed.
+void shared_replacement(const std::string& dir, uint64_t id) {
+    constexpr uint64_t cap = 1ull << 30;
+    std::string err;
+    const std::vector<int32_t> ids(4096, 7);
+    const auto prompt = prompt_at(ids, ids.size());
+    const auto original = image(ids, {}), peer = image(ids, {});
+    for (bool fail : {false, true}) {
+        {
+            Store a, b;
+            CHECK(a.open(dir, id, cap, err) && a.write(source(original), err));
+            CHECK(b.open(dir, id, cap, err));
+            const auto names = files_of(dir, 0);
+            CHECK(names.size() == 1);
+            if (names.empty()) return;
+            const auto utf8 = dir + "/" + names.front();
+            const std::filesystem::path path(std::u8string(utf8.begin(), utf8.end()));
+            const auto time = std::filesystem::last_write_time(path);
+            {
+                auto held = ConversationStoreFixture::hold_writer(a);
+                SavedConversation next = original;
+                if (fail) next.kv.front().held_from = -2;   // fails before taking the directory's writer lock
+                CHECK(a.put(std::move(next), cap));
+                CHECK(b.write(source(peer), err));
+                std::filesystem::last_write_time(path, time);
+            }
+            a.flush();
+            CHECK(a.stats().dropped == (fail ? 1u : 0u));
+            Store reopened;
+            CHECK(reopened.open(dir, id, cap, err));
+            const auto& expected = fail ? peer : original;
+            for (Store* st : {&a, &reopened}) {
+                SavedConversation got;
+                const auto m = st->best(prompt.data(), prompt.size(), {}, true);
+                CHECK(m.tokens == (int64_t) ids.size() && st->load(m, got, err));
+                CHECK(same_state(got.live, expected.live) && same_kv(got.kv, expected.kv));
+            }
+        }
+        remove_dir(dir);
+    }
+}
+
 // A conversation and its start as an earlier turn stored it, sharing the K/V blocks under the start (cut out by a load).
 void conversation_and_start(const std::string& dir, uint64_t id, int32_t seed, SavedConversation& whole, SavedConversation& start) {
     std::vector<int32_t> ids(21001);
@@ -552,6 +663,9 @@ int main() {
     read_without_buffers(dir + "-buffers", id);
     bad_block_after_its_reader_left(dir + "-reader-left", id);
     shared_by_stores(dir + "-shared", id);
+    shared_replacement(dir + "-replacement", id);
+    replace_during_read(dir + "-sink", id);
+    replacement_budget(dir + "-replacing", id);
     continued_by_another_store(dir + "-continued", id);
     full_of_another_stores(dir + "-full", id);
     full_while_another_writes(dir + "-writing", id);

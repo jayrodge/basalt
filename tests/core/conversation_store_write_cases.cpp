@@ -161,6 +161,22 @@ void failed_write_keeps_stored(const std::string& dir, uint64_t id) {
             CHECK(d.stats().files == 1 && dir_files(dir) == before);
             holds_old(d);
         }
+        // The queued writer can fail after it has written the parts, before publishing their new index.
+        const auto names = files_of(dir, 0);
+        CHECK(names.size() == 1);
+        if (names.empty()) return;
+        const auto tmp = dir + "/" + names.front() + "." +
+                         std::to_string((long long) basalt::platform::process_id()) + ".tmp";
+        CHECK(basalt::platform::make_dirs(tmp));
+        {
+            auto held = ConversationStoreFixture::hold_writer(d);
+            CHECK(d.put(SavedConversation(same), 1ull << 30));
+            CHECK(d.put(SavedConversation(same), 1ull << 30));
+        }
+        d.flush();
+        CHECK(basalt::platform::remove_file(tmp));
+        CHECK(d.queued_bytes() == 0 && dir_files(dir) == before);
+        holds_old(d);
         // an image queued during the write changes the index: the write is refused, neither entry is lost
         std::vector<int32_t> other_ids(300, 777);
         SavedConversation other = image(other_ids, {});
@@ -609,9 +625,8 @@ void refusal_releases_after_lru_trim(const std::string& dir, uint64_t id) {
 
 }
 
-// A conversation queued again under the name of the file a read holds open: written, its new file stays when the read
-// closes; not written, the old file goes then.  A write from a source of a conversation that is queued takes its place
-// in the queue's books.  The RAM figures of a write and of a read that leaves the K/V in its files.
+// A queued replacement with an open read leaves the last successful file readable when the read closes.
+// A direct write supersedes a queued one. Check RAM accounting for writes and reads with K/V left in files.
 void same_name_again(const std::string& dir, uint64_t id) {
     std::string err;
     std::vector<int32_t> ids;
@@ -630,20 +645,23 @@ void same_name_again(const std::string& dir, uint64_t id) {
         CHECK(names.size() == 1);
         if (names.empty()) return;
         const std::string path = dir + "/" + names[0];
-        // (a directory where the write's temporary file goes: the write of the conversation file fails)
+        uint64_t sz = 0;
+        CHECK(basalt::platform::file_size(path, sz));
+        // A directory in place of the temporary file fails the write.
         const std::string blocker = path + "." + std::to_string((long long) basalt::platform::process_id()) + ".tmp";
         if (fails) CHECK(basalt::platform::make_dirs(blocker));
         CHECK(st.put(SavedConversation(x), 1ull << 30));
         st.flush();
-        const bool again = st.stats().files == 1;   // (not where a file open for a read cannot be replaced)
-        CHECK(!(fails && again));
+        CHECK(st.stats().files == 1);
+        if (fails) CHECK(st.stats().dropped == 1);
+        if (st.stats().written == 2) CHECK(st.stats().counted == dir_bytes(dir) + sz);
         std::vector<ConversationKv> got;
         CHECK(kv && read_kv(*kv, part.kv, got, err) && same_kv(got, whole.kv));
         kv.reset();
-        uint64_t sz = 0;
-        CHECK(basalt::platform::file_size(path, sz) == again);
-        CHECK(files_of(dir, 'b').size() == (again ? 2u : 0u));
-        if (again) check_kv_read(st, st.best(p.data(), p.size(), {}, true));
+        CHECK(st.stats().counted == dir_bytes(dir));
+        CHECK(basalt::platform::file_size(path, sz));
+        CHECK(files_of(dir, 'b').size() == 2);
+        check_kv_read(st, st.best(p.data(), p.size(), {}, true));
         if (fails) basalt::platform::remove_file(blocker);
         remove_dir(dir);
     }

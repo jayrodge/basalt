@@ -126,6 +126,7 @@ public:
               std::unique_ptr<ConversationKvRead>* kv = nullptr);
 
     /// Queues `image` for the writer thread. Older checkpoint sets stay until evicted, least recently used first.
+    /// A replacement reserves space beside the stored copy. A failed write leaves that copy available.
     /// Returns false without queuing if the image exceeds the budget or `queue_cap`, the queue cannot take it now
     /// (conversation_queue_takes), or eviction cannot free enough space while reads and writes are in progress.
     bool put(SavedConversation&& image, uint64_t queue_cap);
@@ -178,14 +179,15 @@ public:
     /// folder's total with the image stays within the budget or an eviction could make room for it, and the volume
     /// keeps its floor free after the queue and the image.  A caller asks before it copies a conversation off the
     /// card, so none is copied for the writer to drop; it never evicts, and a false safely means the conversation
-    /// stays in RAM.  Each refusal is said once, until it ends.
+    /// stays in RAM. Only put() knows the snapshot name and can exclude a previous copy from eviction.
+    /// Each refusal is said once, until it ends.
     bool fits(uint64_t bytes, uint64_t queue_cap) const;
 
     /// Which check of fits() and put() would refuse an image of `bytes`, first one failing.  Asking it counts no
     /// refusal and says no line: a caller that drops a conversation for want of room asks it so the line it says
     /// names the check the store said nothing about.
     enum class PutRoom {
-        Ok,          ///< every check passes: the image would be written
+        Ok,          ///< the size checks pass, subject to put() protecting the previous copy
         Closed,      ///< the store is not open
         Budget,      ///< larger than the whole disk budget (--conversation-cache-disk-mib)
         QueueCap,    ///< larger than the RAM one write may hold (--conversation-cache-disk-queue-mib)
@@ -214,20 +216,22 @@ private:
     class DirLock;                           ///< the directory's lock file, held for this process at one level
     void writer();
     /// The index entry of the conversation file `f`: null with `why` when it does not check out (`stopped`: it could
-    /// not be read for want of a read buffer, and stays).
-    std::unique_ptr<Entry> index_file(const basalt::platform::DirFile& f, std::string& why, bool& stopped);
+    /// not be opened during a refresh or lacked a read buffer, and stays).
+    std::unique_ptr<Entry> index_file(const basalt::platform::DirFile& f, std::string& why, bool& stopped,
+                                      std::vector<std::unique_ptr<ConversationStoreBuffer>>& buffers);
     /// Indexes what other processes stored in the directory or removed from it since the last look; removes nothing.
-    void refresh_locked();
+    bool refresh_locked();
     std::unique_ptr<Entry> entry_of(const ConversationSource& c, uint64_t bytes) const;
     Entry& place_locked(std::unique_ptr<Entry> e);
-    void drop_previous_locked(const Entry& fresh, bool keep_file);
+    void replace_previous_locked(Entry& fresh);
     bool write_now(Job& job, const ConversationSource& src, uint64_t& wrote, uint64_t& whole, std::string& why,
-                   std::string* staged);
+                   std::string& staged, Entry& file);
     bool write_job(Job& job, const ConversationSource& src, uint64_t& wrote, uint64_t& whole, std::string& error,
-                   std::string* staged);
+                   std::string& staged);
     Entry* find_entry_locked(const Match& m) const;
-    void evict_locked(uint64_t need = 0);   ///< evicts least recently used jobless entries until counted bytes plus `need` fit `budget_`
+    void evict_locked(uint64_t need = 0, const std::string& keep = {});
     void drop_locked(size_t index, bool keep_file = false);
+    void drop_file_locked(const Entry& file, bool keep_file = false);
     void drop_read(const std::string& name, uint64_t entry_id, const std::string& part, std::string& error);
     bool load_checked(const Match& m, SavedConversation& out, std::string& error,
                       std::unique_ptr<ConversationKvRead>* kv_read);
@@ -239,8 +243,8 @@ private:
     /// figure evict_locked() compares against `budget_` (with the room an admission asks for), and stats() reports.
     uint64_t counted_bytes_locked() const;
     /// What evicting every jobless, unread entry and reclaiming its unshared part files could free.
-    uint64_t evictable_bytes_locked() const;
-    bool projected_budget_locked(uint64_t need, uint64_t counted) const;
+    uint64_t evictable_bytes_locked(const std::string& keep) const;
+    bool projected_budget_locked(uint64_t need, uint64_t counted, const std::string& keep = {}) const;
     /// Whether the budget holds an image of `bytes` at all.  One larger would push every other conversation out and
     /// then itself: it is not written, which is said once until a conversation is written again.
     bool within_budget(uint64_t bytes) const;
@@ -266,7 +270,12 @@ private:
     std::timed_mutex write_mu_;               ///< held while a conversation's files are written
     int direct_waiting_ = 0;                  ///< write() calls waiting for write_mu_
     std::condition_variable cv_, idle_;
-    std::map<std::string, int> reading_;      ///< files a ConversationKvRead holds open: removed once it closed them
+    struct Readers {
+        uint64_t first;                      ///< first reader's entry id for this version of the file
+        int count = 0;
+        uint64_t detached = 0;               ///< bytes still held open after the path was replaced or removed
+    };
+    std::map<std::string, std::vector<Readers>> reading_;
     std::map<std::string, uint64_t> unlinked_; ///< dropped files whose removal waits for a read or the OS
     std::vector<std::unique_ptr<Entry>> entries_;
     std::map<std::string, PartFile> parts_;   ///< block and state files of this identity, by name

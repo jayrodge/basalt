@@ -28,6 +28,7 @@ struct Opened {
     Header h{};
     std::vector<Section> tab;
     std::vector<uint64_t> hashes;
+    uint64_t first_reader = 0;
 };
 
 using KvSizes = std::vector<std::array<uint64_t, 5>>;
@@ -46,7 +47,18 @@ public:
         : store_(store), name_(std::move(name)), entry_id_(entry_id), opened_(std::move(opened)),
           parts_(std::move(parts)), sizes_(std::move(sizes)) {
         std::lock_guard<std::mutex> lk(store_.mu_);
-        for (const auto& f : opened_) ++store_.reading_[f.name];
+        // Readers of the same file share its charge until the path is replaced.
+        try {
+            for (auto& f : opened_) {
+                auto& versions = store_.reading_[f.name];
+                if (versions.empty() || versions.back().detached) versions.push_back({entry_id_});
+                ++versions.back().count;
+                f.first_reader = versions.back().first;
+            }
+        } catch (const std::bad_alloc&) {
+            unregister_locked();
+            throw;
+        }
     }
     ~KvFileRead() override { release(); }
     size_t layers() const override { return sizes_.size(); }
@@ -77,16 +89,24 @@ public:
     }
 
 private:
+    void unregister_locked() {
+        for (const auto& f : opened_) {
+            auto it = store_.reading_.find(f.name);
+            if (it == store_.reading_.end()) continue;
+            auto& versions = it->second;
+            auto v = std::find_if(versions.begin(), versions.end(), [&](const auto& r) { return r.first == f.first_reader; });
+            if (v != versions.end() && --v->count == 0) versions.erase(v);
+            if (versions.empty()) store_.reading_.erase(it);
+        }
+    }
+
     // closes the files; a removal that waited for them happens now
     void release() {
         if (released_) return;
         released_ = true;
         for (auto& f : opened_) f.rf->close();
         std::lock_guard<std::mutex> lk(store_.mu_);
-        for (const auto& f : opened_) {
-            auto it = store_.reading_.find(f.name);
-            if (it != store_.reading_.end() && --it->second <= 0) store_.reading_.erase(it);
-        }
+        unregister_locked();
         try {   // (run from the destructor as well: a failed allocation leaves the files to a later pass)
             store_.unlink_unread_locked();
             // the block and state files that waited for it too, once no write is queued or in progress
@@ -145,6 +165,12 @@ void ConversationStore::drop_read(const std::string& name, uint64_t entry_id, co
     bool dropped_self = false;
     for (size_t i = 0; i < entries_.size();) {
         const Entry& e = *entries_[i];
+        auto& old = entries_[i]->previous;
+        if (old && (old->id == entry_id ||
+                    (!part.empty() && std::find(old->refs.begin(), old->refs.end(), part) != old->refs.end()))) {
+            drop_file_locked(*old);
+            old.reset();
+        }
         const bool is_self = e.name == name && e.id == entry_id && !e.job;
         const bool uses_bad = !part.empty() && !e.job && std::find(e.refs.begin(), e.refs.end(), part) != e.refs.end();
         if (is_self || uses_bad) {
