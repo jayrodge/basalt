@@ -17,6 +17,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/peer_hooks.hpp"
+#include "basalt/platform/memory.hpp"
 
 namespace basalt::core {
 class ModelFile;
@@ -64,12 +65,17 @@ struct MemoryAsk {
     LoadRequest req;
     const core::ModelFile* file = nullptr;
     std::vector<CardRoom> cards;
-    uint64_t host_available = 0;   ///< RAM available now (platform::available_memory)
+    platform::HostMemory host;   ///< One reading for the requested plan and every alternative, including reclaim.
+    bool host_known = false;     ///< False on the OS fallback, where only available RAM is known.
+    uint64_t host_reclaimed = 0;
     std::string kv;
     int64_t context = 0;
     /// The planner's reads of the pack, shared by this ask's copies (the driver's alternatives).
     std::shared_ptr<PackReads> reads = std::make_shared<PackReads>();
 };
+
+/// Count RAM released by a process in the same memory group, within the physical and group limits.
+void reclaim(MemoryAsk& ask, uint64_t bytes, uint64_t total_physical);
 
 /// One card's part of the start.
 struct CardMemory {
@@ -158,6 +164,9 @@ struct TierAsk {
     uint64_t host_available = 0, host_total = 0, host_buffers = 0, ram_reserve = 0;
     uint64_t host_physical = 0;   ///< the RAM alone where host_available is bounded by the commit charge, else 0
     uint64_t cgroup_available = ~uint64_t{0}, cgroup_limit = ~uint64_t{0};
+
+    /// The tier sees the same pinnable RAM and container limits in every context probe.
+    void set_host(const MemoryAsk& ask);
 };
 
 /// What ExpertTier::open and plan_ext size from a TierAsk: homes per layer on each place (the main card's `main` 0 when its

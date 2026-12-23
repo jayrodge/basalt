@@ -42,7 +42,7 @@ static void plan_split_memory(const model::MemoryAsk& ask, const GgufFile& gg, c
         m.weights -= m.workspace;
     }
     if (const TensorInfo* te = gg.find("token_embd.weight")) p.host.pinned += tensor_payload_bytes(*te);
-    p.host.available = ask.host_available;
+    p.host.available = ask.host.available;
 }
 
 
@@ -173,7 +173,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         if (!laid.empty()) model::lay_kv_floor(c, laid[0]);
     }
     p.cards.push_back(c);
-    p.host.available = ask.host_available;
+    p.host.available = ask.host.available;
 }
 
 

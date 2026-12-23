@@ -712,7 +712,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
     }
     p.cards.push_back(c);
-    p.host.available = ask.host_available;
+    p.host.available = ask.host.available;
 }
 
 uint64_t drafter_card_bytes(const Pack& pack) {

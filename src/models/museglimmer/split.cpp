@@ -219,7 +219,7 @@ void plan_split_memory(const model::MemoryAsk& ask, const Pack& pack, int64_t wa
         m.workspace = std::min(ws, m.weights);
         m.weights -= m.workspace;
     }
-    p.host.available = ask.host_available;
+    p.host.available = ask.host.available;
 }
 
 }  // namespace basalt::models::museglimmer

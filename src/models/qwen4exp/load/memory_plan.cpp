@@ -628,7 +628,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         pf.kv_tail_bytes = (c.kv_full - c.kv) * (uint64_t) sessions;
         pf.resident_budget = r.resident_budget;
         pf.ram_known = true;
-        pf.pinnable = ask.host_available;
+        pf.pinnable = ask.host.available;
         pf.checkpoints = checkpoints;
         la.pinned = generate::pinned_after_cache(pf).total();
     }
@@ -701,11 +701,11 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.host.ple_mode = ask.req.ple_io;
         if (ask.req.ple_io == "ram") p.host.ple = ple;
     }
-    p.host.available = ask.host_available;
+    p.host.available = ask.host.available;
 
-    if (p.why.empty() && !r.mmap_experts && experts_bytes > ask.host_available) {
+    if (p.why.empty() && !r.mmap_experts && experts_bytes > ask.host.available) {
         p.why = "the experts need " + std::to_string(experts_bytes >> 30) + " GiB of RAM, " +
-                std::to_string(ask.host_available >> 30) + " GiB is available";
+                std::to_string(ask.host.available >> 30) + " GiB is available";
     }
 }
 

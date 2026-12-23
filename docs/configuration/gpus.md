@@ -85,7 +85,8 @@ The memory section of that answer on a 16 GB card, two of its five `largest_cont
 | `host.experts` | Routed experts no card holds once the whole context is in use: the CPU reads them from RAM. |
 | `host.expert_bytes` | RAM that holds experts. The `qwen4exp` page-locked copy is sized up to the whole expert set, and the start refuses a machine whose RAM cannot hold it. |
 | `host.ple_mode`, `host.ple` | For a model with an n-gram table: `--ple-io` (`direct` reads rows from the drive, `ram` holds the table in RAM) and the RAM it takes. |
-| `host.pinned`, `host.total`, `host.available` | Other page-locked buffers (the token embedding, codebooks, the checkpoint pool), the sum, and the RAM available before the start. |
+| `host.pinned`, `host.total`, `host.available` | Other page-locked buffers (the token embedding, codebooks, the checkpoint pool), the sum, and the RAM available before the start including any `host.reclaimed` bytes. |
+| `host.reclaimed` | Bytes `--plan-reclaim-mib` added to the available RAM. Omitted when zero. |
 | `largest_context` | For each `--kv` value the model takes: the largest context (in steps of 1024) that starts, and the largest that is `fits`. 0: none. |
 
 A model whose start sizes its memory as it allocates, without a dry run, answers `"memory": null` with `"memory_reason"` beside it.
@@ -115,16 +116,22 @@ use them.
 
 #### A start that replaces a running server
 
-A server already running on the cards holds memory that its own restart frees. To plan the start that replaces it, pass that
-memory per card with `--plan-reclaim-mib`, in MiB and by `--gpu` number; the plan counts it as free everywhere it reads a card's
+Use `--plan-reclaim-mib` with `--gpu-plan` to tell the dry run how much memory stopping a running server will free.
+The plan leaves the server running. Stop it before starting its replacement.
+
+For VRAM, give each card's `--gpu` number and the amount in MiB. The plan counts it as free everywhere it reads a card's
 free memory (the cards' figures, the verdict, `largest_context`, the split's cut), up to the card's total, and reports it per card
-as `reclaimed`. The memory a server's processes hold is in `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory`.
+as `reclaimed`. To see what the server holds on each card, run `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory`.
+
+For RAM, pass `host:MIB` alone or alongside the cards. Count only RAM the replacement will be able to use, such as a
+page-locked copy of the experts. On Linux, assume both servers run in the same cgroup. On Windows, the plan assumes
+no extra commit capacity. GPU entries alone leave `host.available` unchanged.
 
 ```
-basalt --model pack.basalt --serve --kv int8 --gpu 0,1 --gpu-mode peer --plan-reclaim-mib 0:21504,1:3100 --gpu-plan
+basalt --model pack.basalt --serve --kv int8 --gpu 0,1 --gpu-mode peer --plan-reclaim-mib 0:21504,1:3100,host:8192 --gpu-plan
 ```
 
-A card the plan does not use is left out; the flag is refused without `--gpu-plan`.
+List each card and `host` at most once. The plan ignores unused cards. The flag requires `--gpu-plan`.
 
 ## Modes
 

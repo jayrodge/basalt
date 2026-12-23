@@ -466,7 +466,13 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     ask.file = &file;
     ask.kv = o.kv.empty() ? basalt::model::kv_default(adapter.kv_formats()) : o.kv;
     ask.context = o.max_context;
-    ask.host_available = basalt::platform::available_memory();
+    ask.host_known = basalt::platform::host_available_memory(ask.host);
+    if (!ask.host_known) {
+        ask.host = {};
+        ask.host.available = basalt::platform::available_memory();
+    }
+    const uint64_t host_bytes = basalt::program::reclaim_of(o.plan_reclaim, basalt::program::GpuReclaim::host);
+    if (host_bytes) basalt::model::reclaim(ask, host_bytes, basalt::platform::total_physical_memory());
     for (const basalt::model::GpuCards::Card& c : o.gpus.cards) {
         basalt::model::CardRoom r;
         r.device = c.device;

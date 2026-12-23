@@ -55,16 +55,17 @@ struct GpuShares {
 /// Two or more positive decimal weights. An invalid list gives an empty result.
 GpuShares parse_gpu_shares(const std::string& text);
 
-/// Memory a planned start counts as free on one card, by its --gpu number (--plan-reclaim-mib).
+/// Memory a planned start counts as free on one card or the host (--plan-reclaim-mib).
 struct GpuReclaim {
+    static constexpr int host = -1;
     int card = 0;
     uint64_t bytes = 0;
 };
 
-/// Parses "" or "CARD:MIB,..." (like "0:21504,1:3100"); false with `err` naming what is wrong.
+/// Parses "" or "CARD:MIB,..." where CARD is a --gpu number or "host".
 bool parse_plan_reclaim(const std::string& text, std::vector<GpuReclaim>& out, std::string& err);
 
-/// The bytes `reclaim` names for card `card` (its --gpu number); 0 when it names none.
+/// Bytes for a --gpu number or GpuReclaim::host, zero if omitted.
 uint64_t reclaim_of(const std::vector<GpuReclaim>& reclaim, int card);
 
 /// Whether the card can be the main card: compute capability 12.0, or unknown (nothing to check against).

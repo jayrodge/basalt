@@ -17,6 +17,8 @@ CASES = [
     ("-", [], None, "peer_reserve_given=false"),
     ("-", ["--peer-reserve-mib", "600"], None, "peer_reserve_given=true"),
     ("-", ["--peer-reserve-mib", "450,600"], None, "peer_reserve_given=true"),
+    ("-", ["--plan-reclaim-mib", "0:21504,host:8192", "--gpu-plan"], None, "gpu_plan=true"),
+    ("-", ["--plan-reclaim-mib", "host:8192"], 2, "--plan-reclaim-mib: only with --gpu-plan"),
     ("-", ["--max-new", "12"], None, "max_new=12"),                                   # an integer: the whole word
     ("-", ["--max-new", "12x"], 2, "--max-new needs an integer within range"),
     ("-", ["--max-new", "abc"], 2, "--max-new needs an integer within range"),

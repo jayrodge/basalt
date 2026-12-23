@@ -67,6 +67,8 @@ public:
         }
         p.host.experts = 64 - c.experts;
         p.host.expert_bytes = (uint64_t) p.host.experts * 32 * kMiB;
+        p.host.available = ask.host.available;
+        if (ask.host_known && p.host.expert_bytes > p.host.available) p.why = "not enough RAM for experts";
         p.cards.push_back(c);
     }
 };
@@ -319,6 +321,56 @@ int main() {
         reclaim(r, 4096 * kMiB);
         CHECK(r.free == 16384 * kMiB && r.reclaimed == 1384 * kMiB);
         CHECK(has(memory_json(planner, ask("fp16", 32768)), "\"reclaimed\":0,"));
+    }
+    // At 98304 tokens the experts off the card need 1 GiB. Reclaim the missing half for this plan and every context
+    // probe, up to physical RAM. The CMA pages still cannot be pinned.
+    {
+        MemoryAsk a = ask("fp16", 98304);
+        a.host_known = true;
+        a.host.available = a.host.host_available = 512 * kMiB;
+        a.host.pinnable = a.host.host_pinnable = 256 * kMiB;
+        a.host.cma_total = 256 * kMiB;
+        const std::string before = memory_json(planner, a);
+        CHECK(has(before, "\"verdict\":\"no\"") && has(before, "\"fp16\":{\"starts\":90112,\"fits\":81920}"));
+        CHECK(has(before, "\"available\":536870912}"));
+        MemoryAsk fallback = a;
+        fallback.host_known = false;
+        reclaim(fallback, kGiB, kGiB);
+        CHECK(fallback.host.available == 512 * kMiB && fallback.host_reclaimed == 0);
+        MemoryAsk partial = a;
+        reclaim(partial, 128 * kMiB, kGiB);
+        CHECK(partial.host.available == 640 * kMiB && partial.host_reclaimed == 128 * kMiB);
+        reclaim(a, 2 * kGiB, kGiB);
+        CHECK(a.host_reclaimed == 512 * kMiB && a.host.available == kGiB && a.host.pinnable == 768 * kMiB);
+        const std::string after = memory_json(planner, a);
+        CHECK(has(after, "\"verdict\":\"ram\"") && has(after, "\"fp16\":{\"starts\":98304,\"fits\":81920}"));
+        CHECK(has(after, "\"available\":1073741824,\"reclaimed\":536870912}"));
+        CHECK(a.cards[0].reclaimed == 0 && a.cards[0].free == 16 * kGiB);
+    }
+    // A container and its parent have different ceilings. Only the effective gain counts as reclaimed.
+    {
+        MemoryAsk a;
+        a.host_known = true;
+        a.host.host_available = a.host.host_pinnable = 8 * kGiB;
+        a.host.available = a.host.pinnable = a.host.cgroup_available = 512 * kMiB;
+        a.host.cgroup_limit = 2 * kGiB;
+        a.host.ancestor_available = kGiB;
+        a.host.ancestor_limit = 3 * kGiB;
+        reclaim(a, 4 * kGiB, 16 * kGiB);
+        CHECK(a.host.available == 2 * kGiB && a.host.pinnable == 2 * kGiB && a.host_reclaimed == 1536 * kMiB);
+        TierAsk tier;
+        tier.set_host(a);
+        CHECK(tier.cgroup_available == 2 * kGiB && tier.host_available == 3 * kGiB);
+    }
+    // Freeing physical pages cannot raise the Windows commit ceiling.
+    {
+        MemoryAsk a = ask("fp16", 98304);
+        a.host_known = true;
+        a.host = basalt::platform::commit_limited_memory(8 * kGiB, 512 * kMiB);
+        const std::string before = memory_json(planner, a);
+        reclaim(a, 4 * kGiB, 16 * kGiB);
+        CHECK(a.host_reclaimed == 0 && a.host.available == 512 * kMiB && a.host.pinnable == 512 * kMiB);
+        CHECK(memory_json(planner, a) == before);
     }
     // the planner reads its pack once for the asked plan and every plan of the largest-context search, and the answer is
     // the one it gives reading for each; a new ask reads again

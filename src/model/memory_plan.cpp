@@ -20,6 +20,27 @@ void reclaim(CardRoom& r, uint64_t bytes) {
     r.reclaimed += add;
 }
 
+void reclaim(MemoryAsk& ask, uint64_t bytes, uint64_t total_physical) {
+    if (!bytes || !total_physical || !ask.host_known) return;
+    auto released = [bytes](uint64_t room, uint64_t limit) {
+        return room < limit ? room + std::min(bytes, limit - room) : room;
+    };
+    platform::HostMemory& m = ask.host;
+    const uint64_t before = m.available;
+    if (m.physical_available) {
+        // Freeing physical pages does not promise any extra commit charge.
+        m = platform::commit_limited_memory(released(m.physical_available, total_physical), m.commit_available);
+    } else {
+        m.host_available = released(m.host_available, total_physical);
+        m.host_pinnable = m.host_available - std::min(m.host_available, std::max(m.cma_free, m.cma_total));
+        m.cgroup_available = released(m.cgroup_available, m.cgroup_limit);
+        m.ancestor_available = released(m.ancestor_available, m.ancestor_limit);
+        m.available = std::min(m.host_available, m.cgroup_available);
+        m.pinnable = std::min(m.host_pinnable, m.cgroup_available);
+    }
+    ask.host_reclaimed += m.available - before;
+}
+
 bool MemoryPlan::fits_full() const {
     if (!why.empty()) return false;
     int64_t held = 0;
@@ -59,6 +80,15 @@ void settle(MemoryPlan& p) {
     int64_t held = 0;
     for (const CardMemory& c : p.cards) held += c.experts;
     p.verdict = held >= p.experts_total && p.fits_full() ? "fits" : "ram";
+}
+
+void TierAsk::set_host(const MemoryAsk& ask) {
+    const platform::HostMemory& m = ask.host;
+    host_available = ask.host_known ? m.shared_room(true) : m.available;
+    host_physical = ask.host_known ? m.physical().shared_room(true) : 0;
+    cgroup_available = m.cgroup_available;
+    cgroup_limit = m.cgroup_limit;
+    host_total = m.capacity(platform::total_physical_memory()).shared_room(true);
 }
 
 TierFit plan_tier(const TierAsk& a) {
@@ -208,7 +238,7 @@ std::string card_json(const CardMemory& c, int64_t experts_total) {
            ",\"share\":" + share + "},\"used\":" + num(c.used()) + "}";
 }
 
-std::string plan_json(const MemoryPlan& p) {
+std::string plan_json(const MemoryPlan& p, uint64_t host_reclaimed) {
     std::string cards;
     for (const CardMemory& c : p.cards) cards += (cards.empty() ? "" : ",") + card_json(c, p.experts_total);
     const HostMemory& h = p.host;
@@ -216,7 +246,7 @@ std::string plan_json(const MemoryPlan& p) {
            ",\"experts\":{\"total\":" + inum(p.experts_total) + ",\"bytes\":" + num(p.experts_total_bytes) + "},\"cards\":[" + cards +
            "],\"host\":{\"experts\":" + inum(h.experts) + ",\"expert_bytes\":" + num(h.expert_bytes) + ",\"ple_mode\":" +
            quote(h.ple_mode) + ",\"ple\":" + num(h.ple) + ",\"pinned\":" + num(h.pinned) + ",\"pageable\":" + num(h.pageable) + ",\"total\":" + num(h.total()) +
-           ",\"available\":" + num(h.available) + "}";
+           ",\"available\":" + num(h.available) + (host_reclaimed ? ",\"reclaimed\":" + num(host_reclaimed) : "") + "}";
 }
 
 // the step the largest contexts are counted in
@@ -319,7 +349,7 @@ std::string memory_json(const ModelAdapter& adapter, MemoryAsk ask) {
         const int64_t fits = starts > 0 ? largest_context(kContextStep, starts, kContextStep, [&](int64_t c) { return at(c, true); }) : 0;
         largest += (largest.empty() ? "" : ",") + quote(kv) + ":{\"starts\":" + inum(starts) + ",\"fits\":" + inum(fits) + "}";
     }
-    return "{" + plan_json(plan) + ",\"largest_context\":{" + largest + "}}";
+    return "{" + plan_json(plan, ask.host_reclaimed) + ",\"largest_context\":{" + largest + "}}";
 }
 
 }  // namespace basalt::model
