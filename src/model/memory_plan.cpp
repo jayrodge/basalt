@@ -43,7 +43,8 @@ void reclaim(MemoryAsk& ask, uint64_t bytes, uint64_t total_physical) {
 }
 
 bool MemoryPlan::fits_full() const {
-    if (!why.empty()) return false;
+    // A peer can hold copies of experts on another card while others still run on the CPU.
+    if (!why.empty() || host.experts > 0) return false;
     int64_t held = 0;
     for (const CardMemory& c : cards) held += c.experts_full;
     return held >= experts_total;
