@@ -73,13 +73,26 @@ struct CachingPool : ggml_cuda_pool {
     struct Buf { void * p; size_t size; bool used; };
     std::vector<Buf> bufs;
     std::mutex mu;
+    bool warned = false;
     void * alloc(size_t size, size_t * actual_size) override {
         std::lock_guard<std::mutex> lk(mu);
         for (auto & b : bufs)
             if (!b.used && b.size >= size) { b.used = true; *actual_size = b.size; return b.p; }
         const basalt::core::OnDevice od(device);
         void * p = nullptr;
-        CUDA_CHECK(cudaMalloc(&p, size));
+        const cudaError_t err = cudaMalloc(&p, size);
+        if (err == cudaErrorMemoryAllocation) {
+            const cudaError_t last = cudaGetLastError();
+            if (last != cudaErrorMemoryAllocation) CUDA_CHECK(last);
+            if (!warned) {
+                basalt::log::warn("basalt", "mmq: GPU %d cannot allocate %zu bytes for split tiles, using whole tiles",
+                                  device, size);
+                warned = true;
+            }
+            return nullptr;
+        }
+        if (err != cudaSuccess)
+            ggml_cuda_error("cudaMalloc(&p, size)", __func__, __FILE__, __LINE__, cudaGetErrorString(err));
         bufs.push_back({p, size, true});
         *actual_size = size;
         return p;

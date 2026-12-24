@@ -79,7 +79,11 @@ rounding on either card. The last prompt row's KL, two cards, 400 W + 180 W, RAM
 | 15,400 tokens | 9.4e-3 | 1.4e-2 |
 
 The halved launches' smaller buffers also moved four experts a layer into the main card's homes. Greedy text parts after 3 to 24
-tokens either way. A fixed prompt on a fixed placement repeats exactly.
+tokens either way. In these runs a fixed prompt on a fixed placement repeated exactly.
+
+If a card runs out of memory for the stream-k partial sums, MMQ warns once per pool and gives each block a whole
+output tile for that launch. This uses no fixup buffer and can round differently from a split tile. Later launches
+can use split tiles again when scratch space is available.
 
 Against BF16 (100 chunks, the same placement: homes main card 34, second card 45, RAM 305), the split moves the score within
 noise:

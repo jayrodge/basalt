@@ -915,12 +915,14 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
 
     GGML_ASSERT(ntiles_dst * blocks_per_ne00_fd.z < (1 << 30)); // Assert that variable kbc will not overflow.
 
-    const bool fixup_needed = !whole && ntiles_dst % nsm != 0;
+    bool fixup_needed = !whole && ntiles_dst % nsm != 0;
 
     ggml_cuda_pool & pool = ctx.pool(id);
     ggml_cuda_pool_alloc<float> tmp_fixup(pool);
-    if (fixup_needed) {
-        tmp_fixup.alloc(block_nums_stream_k.x * config.J*config.I);
+    if (fixup_needed && !tmp_fixup.alloc(block_nums_stream_k.x * config.J*config.I)) {
+        // One block per tile covers its entire K range, so no partial sums need scratch or a fixup launch.
+        block_nums_stream_k = dim3(ntiles_dst, 1, 1);
+        fixup_needed = false;
     }
 
     const dim3 block_nums_fixup(block_nums_stream_k.x, config.I/warp_size, 1);

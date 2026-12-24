@@ -37,6 +37,26 @@
 #include <thread>
 #include <vector>
 
+#ifdef BASALT_TEST_MMQ_OOM
+// Only intercept the fixup allocation inside the two test products. Leave the rig and context allocations alone.
+struct ScratchProbe {
+    bool fail = true;
+    int hits = 0;
+};
+static thread_local ScratchProbe* active = nullptr;
+extern "C" cudaError_t __real_cudaMalloc(void**, size_t);
+extern "C" cudaError_t __wrap_cudaMalloc(void** p, size_t n) {
+    if (active && active->fail) {
+        ++active->hits;
+        *p = nullptr;
+        return cudaErrorMemoryAllocation;
+    }
+    const cudaError_t e = __real_cudaMalloc(p, n);
+    if (active && e == cudaSuccess) ++active->hits;
+    return e;
+}
+#endif
+
 namespace {
 namespace mmq = basalt::prefill::mmq;
 
@@ -382,6 +402,26 @@ int main(int argc, char** argv) {
             cudaStreamDestroy(s);
             return 0;
         }
+#ifdef BASALT_TEST_MMQ_OOM
+        if (sms > 1) {
+            // A single 128 x 8 tile split across multiple SMs needs fixup scratch on a fresh context.
+            Rig rig(sms, s);
+            std::mt19937 rng(4425);
+            const Weights w(GGML_TYPE_Q2_K, 128, 1, rng);
+            mmq::load(w.t, w.W, true);
+            rig.quantize(w.t);
+            Stats st;
+            ScratchProbe probe;
+            active = &probe;
+            rig.launch(w, {8}, 8, "scratch OOM", list, st);
+            if (probe.hits != 2) throw std::runtime_error("expected scratch OOM for both weight layouts");
+            probe = {false, 0};
+            rig.launch(w, {8}, 8, "after scratch OOM", list, st);
+            active = nullptr;
+            if (probe.hits != 1) throw std::runtime_error("expected scratch allocation and reuse after OOM");
+            ok = st.ok;
+        }
+#endif
         {
             Rig rig(sms, s);
             for (ggml_type t : kFormats) ok = format(rig, t, list) && ok;
