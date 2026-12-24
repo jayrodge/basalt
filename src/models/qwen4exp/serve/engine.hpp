@@ -164,6 +164,7 @@ public:
     int init_after_input();
     /// The experts every card's cache and tier hold now: the engine's expert slots.
     int64_t gpu_slots() const;
+    int64_t ram_experts_mib() const;
     std::string peer_slots_sent;
     void at_exit();
     basalt::program::serve::LookupCounts lookup_counts();

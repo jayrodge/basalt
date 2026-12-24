@@ -338,7 +338,7 @@ class EngineControl:
                 for kv in line.split()[1:]:
                     k, _, v = kv.partition("=")
                     out[k] = int(v) if v.lstrip("-").isdigit() else v
-                self.info.update({k: out[k] for k in ("expert_slots", "vram_free_mib") if k in out})
+                self.info.update({k: out[k] for k in ("expert_slots", "vram_free_mib", "ram_experts_mib") if k in out})
                 self.info["vram"] = out
                 return out
             if time.monotonic() > deadline:

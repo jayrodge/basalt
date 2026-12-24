@@ -35,6 +35,17 @@ class WakeSentinelGuardTest(unittest.TestCase):
         self.assertEqual(out, {"expert_slots": 8, "vram_free_mib": 12345})
         self.assertEqual(eng.sent, ["SLEEP"])
 
+    def test_vram_replies_replace_the_expert_ram_total_when_present(self):
+        eng = self._engine([_WAKE, "VRAM ram_homes_mib=512 ram_experts_mib=2560",
+                            "VRAM ram_homes_mib=1024 ram_experts_mib=3072",
+                            "VRAM ram_homes_mib=0 ram_experts_mib=2048",
+                            "VRAM expert_slots=8"])
+        eng.info.update(ram_experts_mib=2048, resident_budget_requested_bytes=2 << 30)
+        for cmd, mib in (("VRAM 4096", 2560), ("SLEEP", 3072), ("WAKE", 2048), ("VRAM", 2048)):
+            eng._vram_command(cmd, 5.0)
+            self.assertEqual(eng.info["ram_experts_mib"], mib)
+            self.assertEqual(eng.info["resident_budget_requested_bytes"], 2 << 30)
+
     def test_encode_skips_stray_wakes_between_replies(self):
         eng = self._engine([_WAKE, "ENC OK 3 640 480 12", _WAKE, "ENC OK 2 320 240 9"])
         got = eng._encode("ENC /img /out", 2, "image", 5.0)

@@ -247,6 +247,12 @@ void Engine::at_exit() {
     save_profile("exit");   // QUIT, or the server closed stdin
 }
 
+int64_t Engine::ram_experts_mib() const {
+    if (srcp == nullptr) return 0;
+    if (srcp == &src) return src.complement_ready() ? (int64_t) (src.resident_arena_bytes() >> 20) : 0;
+    return (int64_t) (basalt::kernels::cpu::expert_layout().total >> 20);
+}
+
 // what the server's Monitor tab shows (the server skips unknown lines until READY): the engine's own INFO words
 std::string Engine::info_words() {
     size_t free_b = 0, total_b = 0;
@@ -255,6 +261,7 @@ std::string Engine::info_words() {
     const int64_t slots_primary = (int64_t) xcache.slots();
     const int64_t mib_primary = (int64_t) (xcache.bytes() >> 20);
     const int64_t slots_all = gpu_slots();
+    const int64_t ram_mib = ram_experts_mib();
     int64_t mib_all = mib_primary;
     if (tp.active) mib_all += (int64_t) (tp.cache.bytes() >> 20);
     for (const auto& st : stages) mib_all += (int64_t) (st->cache.bytes() >> 20);
@@ -273,14 +280,11 @@ std::string Engine::info_words() {
                   (long long) slots_primary, (long long) mib_primary,
                   o.spec,
                   (long long) (free_b >> 20), cvec_summary.c_str(),
-                  (long long) ((o.mmap_experts ? src.resident_bytes() : basalt::kernels::cpu::expert_layout().total) >> 20),
+                  (long long) ram_mib,
                   pool.workers(), o.pcie_frac,
                   (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                   (long long) o.conversation_cache_min_free_mib, o.conversation_cache_min_tokens, (long long) o.tail_role_token,
-                  o.vram_elastic && xcache.segmented() ? 1 : 0,
-                  // the experts held in RAM: the pinned copy, or the arena of all of them; none when the file's pages are read
-                  (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
-                                             : basalt::kernels::cpu::expert_layout().total) >> 20));
+                  o.vram_elastic && xcache.segmented() ? 1 : 0, (long long) ram_mib);
     return line + kv_room_info;
 }
 

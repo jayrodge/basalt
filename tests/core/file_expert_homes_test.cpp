@@ -73,7 +73,19 @@ int run() {
             const int32_t slot = cache.admit(l, e);
             require(slot >= 0 && cache.fill_slot_blocking(slot, src.blob(l, e), err, (int64_t) blob), "cache fill " + err);
         }
+    // A second region added before serving counts beside the original copy.
+    {
+        FileExpertSource partial;
+        require(partial.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
+        const std::vector<std::pair<int32_t, int32_t>> rank{{0, 50}, {0, 51}};
+        require(partial.pin_cache_complement(cache, err, false, {}, -1, 0, blob, &rank), err);
+        int64_t added = 0;
+        const auto skip = [](int32_t l, int32_t e) { return l != 0 || e != 51; };
+        require(partial.top_up(rank, skip, false, added) == blob && added == 1, "top-up of one expert");
+        require(partial.resident_bytes() == blob && partial.resident_arena_bytes() == 2 * blob, "top-up RAM total");
+    }
     require(src.pin_cache_complement(cache, err, false, {}, -1, 0), err);
+    const uint64_t base = src.resident_bytes();
     require(src.reserve_exchanges(4, err), err);
 
     // an adaptive swap lands: from here the exchange table stays allocated (the case a plain emptiness guard misses)
@@ -98,6 +110,7 @@ int run() {
     src.homes_commit();
     require(src.has_resident(1, 3) && src.equals_file(1, 3, src.blob(1, 3)), "a homed expert reads its file bytes");
     uint64_t homed = src.homes_bytes();
+    require(src.resident_arena_bytes() == base + homed, "RAM total after a shrink");
     require(homed >= (uint64_t) give.size() * blob && homed > (192ull << 20), "several regions were taken");
 
     // every expert but each 20th goes back into a slot: the regions with a survivor stay, an empty one is returned
@@ -123,6 +136,7 @@ int run() {
     const uint64_t freed = src.homes_compact();
     require(freed > 0 && freed + src.homes_bytes() == homed, "compaction did not report the net bytes freed");
     require(src.homes_bytes() == keep.size() * blob, "compaction after an adaptive swap kept more than the survivors");
+    require(src.resident_arena_bytes() == base + keep.size() * blob, "RAM total after compaction");
     for (const auto& [l, e] : keep)
         require(src.has_resident(l, e) && src.equals_file(l, e, src.blob(l, e)), "a survivor lost its bytes");
     for (size_t k = 0; k < give.size(); ++k)
