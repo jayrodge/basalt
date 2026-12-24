@@ -123,6 +123,7 @@ void Hy4Model::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.caches = r.caches;
     t.vram_floor = c.reserve;
     t.cap = req.expert_cache > 0 ? req.expert_cache / n_moe : -1;
+    t.resident_budget = req.resident_budget;
     platform::HostMemory hm;
     if (platform::host_available_memory(hm)) {
         t.host_available = hm.shared_room(true);

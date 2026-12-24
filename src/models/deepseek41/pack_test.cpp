@@ -5,6 +5,7 @@
 
 #include "basalt/core/model_format.hpp"
 #include "models/deepseek41/engram_rows.hpp"
+#include "models/deepseek41/model.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -437,6 +438,26 @@ int main() {
         sp.tensors = std::string(R"({"token_embd.weight":{"type_id":14,"shape":[256,4],"offset":0,"bytes":32},")") +
                      tname + R"(":{"type_id":)" + std::to_string(tid) + R"(,"shape":[256,4],"offset":32,"bytes":32}})";
         expect_reject(sp, tname, want);
+    }
+
+    // One RAM slot holds a 32-byte expert from each layer. Leave just one per layer off the card.
+    {
+        Spec sp;
+        sp.include_engram_meta = sp.include_engram_section = false;
+        TempPack tp{std::filesystem::temp_directory_path() / ("ds41_pack_test_" + std::to_string(++g_case_id) + ".basalt")};
+        check(write_pack(tp.path, sp.sections()), "write resident budget pack");
+        basalt::model::MemoryAsk ask;
+        ask.req.paths = {tp.str()};
+        ask.req.expert_cache = 6;
+        ask.context = 4096;
+        ask.cards = {{0, 0, 32ull << 30, 32ull << 30}};
+        for (uint64_t budget : {63u, 64u}) {
+            ask.req.resident_budget = budget;
+            basalt::model::MemoryPlan p;
+            DsModel::plan_memory(ask, p);
+            check(p.reason.empty() && p.why.empty() && p.host.expert_bytes <= budget && p.host.expert_bytes % 64 == 0,
+                  "whole resident slots within budget", std::to_string(budget) + " bytes gave " + std::to_string(p.host.expert_bytes));
+        }
     }
 
     if (g_fail == 0) std::printf("ds41_pack_test: ok\n");
