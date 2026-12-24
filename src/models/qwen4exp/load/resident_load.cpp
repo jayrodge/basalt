@@ -92,9 +92,6 @@ int resident_load(Context& context) {
                 : basalt::core::ram_tier_room(avail, resident_headroom, o.resident_pin);
             const uint64_t copy = resident_copy_target(complement, o.resident_budget, auto_resident_bytes, room_avail, o.resident_pin);
             constexpr double kGiB = 1073741824.0;
-            if (have_hm && o.resident_budget > 0 && copy < std::min(o.resident_budget, complement))
-                basalt::log::warn("basalt generate", "--resident-budget-gib %.2f: limiting the RAM copy target to %.1f GiB "
-                                  "to leave the RAM floor free", (double) o.resident_budget / kGiB, (double) copy / kGiB);
             if (avail > 0) {
                 // Only the final tier report knows which experts stay on the SSD.
                 // where the commit charge bounds the reading, "free" is the free commit charge, not RAM

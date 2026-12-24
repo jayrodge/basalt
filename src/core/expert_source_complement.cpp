@@ -209,6 +209,11 @@ bool FileExpertSource::plan_cache_complement(
         const uint64_t eff_headroom = platform::effective_ram_reserve(budget_hm, ram_res, pin) + extra_headroom;
         if (budget_bytes > room) {
             if (what_fits || pin) {
+                // A smaller budget can cost prompt lending space even when all the experts fit.
+                if (!what_fits && !synthesized_budget)
+                    basalt::log::warn("basalt", "FileExpertSource: --resident-budget-gib %.2f limited to %.2f GiB "
+                                      "to leave the RAM floor free", (double) budget_bytes / 1073741824.0,
+                                      (double) room / 1073741824.0);
                 basalt::log::info("basalt", "FileExpertSource: RAM room for the complement: %.2f GiB (%.2f GiB %s "
                                      "minus %.0f GiB reserve and the page tracking)",
                              (double) room / 1073741824.0, (double) physical / 1073741824.0,
