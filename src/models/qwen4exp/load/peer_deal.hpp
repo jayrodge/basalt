@@ -13,6 +13,11 @@ namespace basalt::models::qwen4exp::engine_local {
 
 using LayerExpert = std::pair<int32_t, int32_t>;
 
+// A single card can fill cold slots on demand. A peer needs a ranking to deal from.
+inline const char* peer_profile_error(bool peer, size_t ranked) {
+    return peer && ranked == 0 ? "gpu-mode peer needs an expert profile with ranked experts" : nullptr;
+}
+
 struct PeerDealList {
     std::vector<LayerExpert> experts;   ///< the experts the main card does not hold, hottest first, then the copies
     size_t own = 0;                     ///< experts' first `own` entries: the experts the main card does not hold

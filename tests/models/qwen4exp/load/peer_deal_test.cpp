@@ -122,6 +122,10 @@ void each_card_counts_its_own_copies() {
 }  // namespace
 
 int main() {
+    using basalt::models::qwen4exp::engine_local::peer_profile_error;
+    CHECK(peer_profile_error(true, 0) != nullptr);
+    CHECK(peer_profile_error(true, 1) == nullptr);
+    CHECK(peer_profile_error(false, 0) == nullptr);
     own_lead_and_copies_follow_coldest_first();
     no_copies_when_exclusive();
     copies_alone_when_the_main_card_holds_every_expert();

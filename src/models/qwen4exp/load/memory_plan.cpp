@@ -502,6 +502,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.reason = k.reason;
         return;
     }
+    if (const char* reason = engine_local::peer_profile_error(peer, k.profile_blobs.size())) {
+        p.reason = std::string("qwen4exp: ") + reason;
+        return;
+    }
     Options o = raw_o;
     if (o.batch != 0 && cli::batch_slots_off_reason(o.serve, o.batch, false, split, ask.kv, (int) o.kv_resident) != nullptr)
         o.batch = 0;

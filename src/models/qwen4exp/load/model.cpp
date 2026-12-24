@@ -3,6 +3,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "peer_deal.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -132,6 +133,10 @@ int model(Context& context) {
         }
         basalt::log::info("basalt generate", "profile %s: %zu ranked pairs, built for %lld slots",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
+    }
+    if (const char* reason = engine_local::peer_profile_error(o.peer_device >= 1, profile.size())) {
+        basalt::log::error("basalt generate", "%s", reason);
+        return 1;
     }
     // the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only CUDA0's pairs
     // in `profile` below).  Empty without --expert-profile-save.

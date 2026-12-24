@@ -98,6 +98,8 @@ The dry run covers:
   With `--expert-cache N`, the plan stops at N or the end of the ranking, whichever comes first. If those
   experts exceed the estimated room, the verdict is `no`. The plan sizes peer slots in the order the peers load them,
   starting with the ranked experts left off the main card, then any copies from its coldest slots.
+  Peer mode requires at least one ranked expert. If the selected profile has none, the dry run returns
+  `memory: null` with a `memory_reason` and startup stops before allocating the expert cache.
   The full-context check counts the packed experts that fit beside the KV cache, even when fewer
   slots of the largest size would fit.
 - Qwen3.5/3.6/3.8 (`qwen35`, `qwen35moe`): one card, and split over any number of cards at the start's cut, each card's layers,
