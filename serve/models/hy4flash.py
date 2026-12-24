@@ -78,9 +78,21 @@ class Hy4Parser:
         if piece and self.stream_tools:
             out.append(Event("tool_args", piece, call=self.call))
 
-    def _end_call(self, out: list) -> None:
-        self._args(out, "}")
-        out.append(Event("tool_call", call=ToolCall(name=self.call.name, arguments=self.args, id=self.call.id)))
+    def _start_call(self, out: list) -> None:
+        # Wait for the first value or a valid zero-argument close. A client cannot retract a streamed name.
+        if self.stream_tools:
+            out.append(Event("tool_start", call=self.call))
+            self._args(out, "{")
+
+    def _end_call(self, out: list, *, complete: bool) -> None:
+        if self.call is None:
+            return
+        if self.first and complete:
+            self._start_call(out)
+        if not self.first or complete:
+            self._args(out, "}")
+        if complete:
+            out.append(Event("tool_call", call=ToolCall(name=self.call.name, arguments=self.args, id=self.call.id)))
         self.call = None
 
     # ------------------------------------------------------------------ text outside the call block
@@ -152,13 +164,15 @@ class Hy4Parser:
                     self._raw_parts.append(text)
                 raw = "".join(self._raw_parts)
                 self._raw_parts = []
+                self.buf, self.sub = buf[end + len(t.value_end):], "args"
+                if self.call is None:
+                    return True
                 self.args[self.key] = frontend._decode_param(raw, self.schema)
                 if self.stream_tools:
                     if self.text_value:
                         self._args(out, _encode_str(text)[1:-1] + '"')
                     else:
                         self._args(out, _JSON_ENCODE(self.args[self.key]))
-                self.buf, self.sub = buf[end + len(t.value_end):], "args"
                 return True
             keep = frontend.hold_back(buf, self._value_hold)
             cut = len(buf) - keep
@@ -197,17 +211,15 @@ class Hy4Parser:
             if tag == t.call:           # a new call opened before this one ended: skip the broken name
                 self.buf = self.buf[end + len(t.call):]
                 return True
-            self.call = ToolCall(name=self.buf[:end].strip(), arguments={})
+            name = self.buf[:end].strip()
+            self.call = ToolCall(name=name, arguments={}) if name else None
             self.args, self.first, self.sub, self.block_called, self.buf = {}, True, "args", True, self.buf[end:]
-            if self.stream_tools:
-                out.append(Event("tool_start", call=self.call))
-            self._args(out, "{")
             return True
         if self.sub == "args":
             s = self.buf.lstrip()
             if s.startswith(t.call_end):
                 self.buf, self.sub = s[len(t.call_end):], "between"
-                self._end_call(out)
+                self._end_call(out, complete=True)
                 return True
             if s.startswith(t.key):
                 self.buf, self.sub, self.key = s[len(t.key):], "key", ""
@@ -215,36 +227,39 @@ class Hy4Parser:
             if not s or t.call_end.startswith(s) or t.key.startswith(s):
                 return False                # a tag still arriving
             # malformed tag or unexpected text inside a call: close streamed JSON (no tool_call) and recover
-            self._args(out, "}")
-            self.call = None
+            self._end_call(out, complete=False)
             if s.startswith(t.calls_end) or t.calls_end.startswith(s) or s.startswith(t.call) or t.call.startswith(s):
                 self.buf, self.sub = s, "between"
                 return True
             self.state, self.sub = "content", "between"
             return True
         if self.sub == "key":
-            marks = [(i, tag) for tag in (t.key_end, t.call_end, t.calls_end) if (i := self.buf.find(tag)) >= 0]
+            marks = [(i, tag) for tag in (t.key_end, t.call_end, t.calls_end, t.call) if (i := self.buf.find(tag)) >= 0]
             if not marks:
                 return False
             end, tag = min(marks)
             if tag == t.key_end:
                 self.key, self.buf, self.sub = self.buf[:end], self.buf[end + len(t.key_end):], "open"
                 return True
-            self._args(out, "}")
-            self.call = None
+            self._end_call(out, complete=False)
+            self.buf, self.sub = self.buf[end + len(tag):], "name" if tag == t.call else "between"
             if tag == t.calls_end:
-                self.buf, self.state, self.sub = self.buf[end + len(t.calls_end):], "content", "between"
-            else:
-                self.buf, self.sub = self.buf[end + len(t.call_end):], "between"
+                self.state = "content"
             return True
         s = self.buf.lstrip()           # open: the value's opening follows the key
         if not s.startswith(t.value):
-            if s and not t.value.startswith(s):     # a key with no value: skip it
+            if s and not t.value.startswith(s):
+                self._end_call(out, complete=False)
                 self.buf, self.sub = s, "args"
                 return True
             return False
         self.buf, self.sub = s[len(t.value):], "value"
         self._raw_parts = []
+        if self.call is None:           # consume the remaining values of a malformed call
+            self.text_value = False
+            return True
+        if self.first:
+            self._start_call(out)
         self.schema = self.props.get(self.call.name, {}).get(self.key)
         text, null = frontend._text_kinds(self.schema)
         self.text_value = text and not null         # streamed as the text it is; any other value is decoded whole
@@ -293,8 +308,7 @@ class Hy4Parser:
                         else:
                             self._args(out, _JSON_ENCODE(frontend._decode_param("".join(self._raw_parts), self.schema)))
                     self._raw_parts = []
-                self._args(out, "}")
-                self.call = None
+                self._end_call(out, complete=False)
             elif not self.block_called:
                 prefix = self.t.calls + (self.t.call if self.sub == "name" else "")
                 out.append(Event("content", prefix + self.buf))

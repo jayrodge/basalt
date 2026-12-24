@@ -298,6 +298,36 @@ class Parse(unittest.TestCase):
         r, c, done, _ = parse("a < b and <tool_calls> are tags", False)
         self.assertEqual((c, done), ("a < b and <tool_calls> are tags", []))
 
+    def test_a_bad_header_does_not_publish_an_empty_call_or_hide_the_next_one(self):
+        missing = T.key + "city" + T.key_end
+        bad = (call("  "), call("", city="Oslo"), T.call + "get_weather" + missing + T.call_end,
+               T.call + "get_weather" + missing + call("", days="2").removeprefix(T.call),
+               T.call + "get_weather" + T.key + "city")
+        for item in bad:
+            text = calls(item, call("ping"))
+            for cuts in ([], list(range(1, len(text)))):
+                with self.subTest(item=item, split=bool(cuts)):
+                    _, content, done, streamed = parse(text, False, cuts, [WEATHER, tool("ping")])
+                    self.assertEqual(content, "")
+                    self.assertEqual([(c.name, c.arguments) for c in done], [("ping", {})])
+                    self.assertEqual(streamed, ["{}"])
+
+    def test_a_missing_later_value_does_not_commit_partial_arguments(self):
+        broken = call("get_weather", city="Oslo").removesuffix(T.call_end) + T.key + "days" + T.key_end + T.call_end
+        text = calls(broken, call("ping"))
+        for stream in (False, True):
+            p = Hy4Parser(T, thinking=False, tools=[WEATHER, tool("ping")], stream_tools=stream)
+            evs = p.feed(text) + p.finish()
+            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["ping"])
+
+    def test_an_empty_string_is_a_value_and_can_still_stream(self):
+        p = Hy4Parser(T, thinking=False, tools=[WEATHER])
+        prefix = T.calls + T.call + "get_weather" + T.key + "city" + T.key_end + T.value
+        evs = p.feed(prefix)
+        self.assertEqual([e.call.name for e in evs if e.kind == "tool_start"], ["get_weather"])
+        evs += p.feed(T.value_end + T.call_end + T.calls_end) + p.finish()
+        self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"], [{"city": ""}])
+
     def test_a_cut_call_is_closed_without_a_tool_call(self):
         text = T.calls + T.call + "get_weather" + T.key + "city" + T.key_end + T.value + "Par"
         _, _, done, streamed = parse(text, False, tools=[WEATHER])
