@@ -184,17 +184,10 @@ class GiveWayCancel(unittest.TestCase):
         self.assertIsNone(e._yielded, "the cancelled read's yield was left for the next admission")
         self.assertEqual([x.split()[:2] for x in self.sent if x.startswith("BGEN ")], [["BGEN", "1"]], self.sent)
 
-    def test_a_request_sent_back_to_wait_holds_its_prompt_again_before_freeing_the_old_one(self):
-        """BWAIT, then room: the engine holds the prompt under a new handle before the old one is freed, so a read of it
-        that gave way in a slot passes to the new handle instead of being let go."""
+    def test_bwait_retries_with_the_same_held_prompt(self):
+        """A retry keeps the handle that owns any partial read until the request ends."""
         e = self.engine([False, False], 1, None)
-        handles = iter(range(2, 10))
         runs = iter([("wait",), ("cancel", False)])
-
-        def hold_prompt(ids, emb, expected_gen=None):
-            h = next(handles)
-            self.sent.append(f"HOLD {h}")
-            return h, len(ids), e.gen
 
         def control(cancel, on_tok, **kw):
             e._ctl_result = next(runs)        # BWAIT first, then the client closes during the second admission
@@ -203,12 +196,13 @@ class GiveWayCancel(unittest.TestCase):
             if False:
                 yield None
 
-        e._hold_prompt = hold_prompt
+        e._hold_prompt = mock.Mock(side_effect=[(1, 60, e.gen), (2, 60, e.gen)])
         e._control = control
-        cancel = threading.Event()
-        list(e._generate_batched(list(range(60)), {"handle": 1, "gen": 1}, 60, 4, {}, cancel, None, None, None))
-        self.assertEqual([x.split()[-1] for x in self.sent if x.startswith("BGEN ")], ["#1", "#2"], self.sent)
-        self.assertLess(self.sent.index("HOLD 2"), self.sent.index("PFREE 1"), self.sent)
+        list(e.generate_batched(list(range(60)), 4, {}, threading.Event()))
+        self.assertEqual([x.split()[-1] for x in self.sent if x.startswith("BGEN ")], ["#1", "#1"])
+        e._hold_prompt.assert_called_once()
+        self.assertEqual([x for x in self.sent if x.startswith("PFREE ")], ["PFREE 1"])
+        self.assertEqual(self.sent[-1], "PFREE 1")
 
 
 class ParallelCase(unittest.TestCase):

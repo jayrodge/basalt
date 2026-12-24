@@ -434,14 +434,8 @@ class EngineBatch:
                                     yield None
                             if cancel.is_set():
                                 return
-                            if held["gen"] == self.gen:
-                                # the engine holds a bounded number of prompts and newer requests' may have pushed this
-                                # one out while it waited: it is held again before the request asks again, and before
-                                # the old handle goes, so a read of it that gave way waits for the new one
-                                old_held = dict(held)
-                                handle, _, generation = self._hold_prompt(ids, embeddings, expected_gen=held["gen"])
-                                held.update(handle=handle, gen=generation)
-                                self._free_prompt(old_held)
+                            # The permit covers this handle through the retry. Holding it twice can evict
+                            # another live prompt. A restart renews the handle in _take_prefix_control.
                             continue
                         cont = bool(self._ctl_result and self._ctl_result[1])
                         yielded_here = (not cont and self._yielded is not None and self._yielded[0] == slot

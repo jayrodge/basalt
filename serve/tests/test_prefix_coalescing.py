@@ -324,6 +324,26 @@ class PrefixCoalescing(test_parallel.ParallelCase):
         self.assertEqual(self.reads(), [(2049, 0)] + [(2049, 2048)] * cap)
         self.clean()
 
+    def test_bwait_at_capacity_keeps_the_oldest_prompt(self):
+        self.start_prefix(slots=2, gate=True)
+        e = self.engine
+        # Pause counted prompts at their first heartbeat, leaving one permit for the retrying request.
+        held = [e.generate(PromptText(ByteTokenizer(), "held"), 16, {}, WakeEvent())
+                for _ in range(64 + 4 * e.batch - 1)]
+        try:
+            for gen in held:
+                self.assertIsNone(next(gen))
+            retry = self.worker([11] * 128)
+            self.wait_for(lambda: self.reads(), "last permit entered prefill")
+            e._send("PREFILL wait")
+            self.joined([retry])
+            self.assertEqual(len(self.reads()), 2)
+            self.assertEqual(e._head(2, [1], e.gen), {1: 4})
+        finally:
+            for gen in held:
+                gen.close()
+        self.clean()
+
     def test_cancelled_waiter_for_a_prompt_handle_leaves_no_permit(self):
         self.start_prefix(gate=True)
         e = self.engine
