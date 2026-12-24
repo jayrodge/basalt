@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import codecs
 import re
+from bisect import bisect_left
 
 
 IM_END = "<|im_end|>"
@@ -126,12 +127,13 @@ class StopMatcher:
         self.stops, self.held, self.hit = stops, "", None
         unique = list(dict.fromkeys(stops))
         self._search = re.compile("|".join(map(re.escape, unique))).search if unique else None
-        buckets: dict[str, set[str]] = {}
+        # Index proper prefixes by their last character. Copying each prefix takes quadratic space.
+        self._prefixes: dict[str, list[tuple[int, str]]] = {}
         for s in unique:
             for k in range(1, len(s)):
-                p = s[:k]
-                buckets.setdefault(p[-1], set()).add(p)
-        self._prefixes = {ch: tuple(sorted(ps, key=len, reverse=True)) for ch, ps in buckets.items()}
+                self._prefixes.setdefault(s[k - 1], []).append((k, s))
+        for bucket in self._prefixes.values():
+            bucket.sort(key=lambda pair: pair[0])
 
     def push(self, text: str) -> str:
         """Return the text safe to send; after a match self.hit is the stop string and nothing more comes."""
@@ -145,14 +147,18 @@ class StopMatcher:
         if m is not None:
             self.held, self.hit = "", m.group(0)
             return buf[:m.start()]
-        if self._prefixes and buf:
-            bucket = self._prefixes.get(buf[-1])
-            if bucket is not None:
-                for p in bucket:
-                    if buf.endswith(p):
-                        cut = len(buf) - len(p)
-                        self.held = buf[cut:]
-                        return buf[:cut]
+        if buf and (bucket := self._prefixes.get(buf[-1])):
+            # Start at the longest prefix that fits, even for a stop with many repeated characters.
+            i = bisect_left(bucket, (len(buf) + 1,))
+            while i:
+                i -= 1
+                k, s = bucket[i]
+                if buf[-k] != s[0]:
+                    continue
+                tail = buf[-k:]
+                if s.startswith(tail):
+                    self.held = tail
+                    return buf[:-k]
         self.held = ""
         return buf
 

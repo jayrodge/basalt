@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 import re
+import tracemalloc
 import unittest
 
 from serve.frontend import CALL_END, CALL_START, FUNC_END, FUNC_START, Event, OutputParser, ends_in_a_quote
@@ -132,6 +133,32 @@ class StopMatcherParity(unittest.TestCase):
                     with self.subTest(stops=stops, text=text, width=width):
                         self._check(stops, chunks)
                         self._check(stops, ["", *chunks, ""])
+
+    def test_long_shared_prefix(self):
+        prefix = "λ" * 256
+        stops = [prefix + "!", prefix + "?", "Xλ?", "λ?"]
+        self._check(stops, ["sent", prefix[:-1], "λ", "?rest"])
+        self._check(stops, [prefix[:-1], "Xλ", "?rest"])
+        self._check(stops, ["λ"] * 257 + ["!", "rest"])
+        self._check(stops, [prefix, "no match", prefix[:-1]])
+
+    def test_long_stop_storage(self):
+        # Materializing all proper prefixes of this one stop would retain over 8 MiB.
+        stop = "a" * 4095 + "!"
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            matcher = StopMatcher([stop])
+            retained = tracemalloc.get_traced_memory()[0] - before
+        finally:
+            if not tracing:
+                tracemalloc.stop()
+        self.assertLess(retained, 4 << 20)
+        self.assertEqual(matcher.push(stop[:-1]), "")
+        self.assertEqual(matcher.push("!rest"), "")
+        self.assertEqual(matcher.hit, stop)
 
     def test_randomized_parity(self):
         rng = random.Random(17)
