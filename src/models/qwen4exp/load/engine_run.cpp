@@ -236,8 +236,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             split_want = false;
         }
     }
-    basalt::core::PeerExperts::set_min_scratch((size_t) basalt::kernels::moe_hit_grouped_scratch_bytes(basalt::kernels::cpu::MAXT * 10, basalt::kernels::cpu::H, basalt::kernels::cpu::FF));
-    basalt::core::PeerExperts::set_capacity(64 * 10);   // a wide window's peer entries (64 rows of 10 routed experts)
+    basalt::core::PeerExperts::set_min_scratch(peer_min_scratch_bytes());
+    basalt::core::PeerExperts::set_capacity(kPeerEntries);
     basalt::core::set_peer_portable(o.peer_device >= 1 || split_mode || tensor_mode);   // multi-GPU: the Portable flag on mapped host buffers only with a peer device (before any allocation)
     // the prompt chunk size from which every expert streams: a second card keeps its share of the shorter chunks.
     // TP=2 holds 100% of half-experts VRAM-resident on both GPUs (no peer streaming), so use 1024 (FP4_MIN_TOKENS)

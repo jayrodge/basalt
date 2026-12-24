@@ -31,7 +31,8 @@ static bool g_peer_portable = false;
 void set_peer_portable(bool on) { g_peer_portable = on; }
 bool peer_portable() { return g_peer_portable; }
 
-int64_t peer_experts_detail::g_cap = basalt::kernels::cpu::MAXT * 16;   // entries per layer: MAXT tokens x up to 16 routed experts, unless the model asks for more
+static constexpr int64_t kDefaultCapacity = basalt::kernels::cpu::MAXT * 16;
+int64_t peer_experts_detail::g_cap = kDefaultCapacity;
 
 namespace {
 
@@ -129,20 +130,24 @@ namespace {
 
 size_t g_min_scratch = 0;
 
-}  // namespace
-
-size_t peer_experts_detail::scratch_bytes(int64_t n_ff) {
-    return std::max<size_t>(g_min_scratch, basalt::kernels::native_expert_scratch_bytes(g_cap, n_ff));
+size_t scratch_bytes(int64_t cap, int64_t n_ff, size_t minimum) {
+    return std::max<size_t>(minimum, basalt::kernels::native_expert_scratch_bytes(cap, n_ff));
 }
 
+}  // namespace
 
 void PeerExperts::set_min_scratch(size_t bytes) { g_min_scratch = bytes; }
 void PeerExperts::set_capacity(int64_t entries) { g_cap = std::min<int64_t>(std::max<int64_t>(g_cap, entries), kMetaMax); }
 int64_t PeerExperts::capacity() { return g_cap; }
 
 uint64_t PeerExperts::device_overhead_bytes(int64_t n_embd, int64_t n_ff) {
-    return (uint64_t) scratch_bytes(n_ff) + (uint64_t) g_cap * n_embd * sizeof(float) * 2 + kMetaBytes +
-           (uint64_t) g_cap * act_row_bytes(n_embd);
+    return device_overhead_bytes(n_embd, n_ff, g_cap, g_min_scratch);
+}
+
+uint64_t PeerExperts::device_overhead_bytes(int64_t n_embd, int64_t n_ff, int64_t entries, size_t min_scratch) {
+    const int64_t cap = std::clamp(entries, kDefaultCapacity, kMetaMax);
+    return scratch_bytes(cap, n_ff, min_scratch) + (uint64_t) cap * n_embd * sizeof(float) * 2 + kMetaBytes +
+           (uint64_t) cap * act_row_bytes(n_embd);
 }
 
 bool PeerExperts::open(int device, const std::vector<std::pair<int32_t, int32_t>>& ranked, const ExpertCache& primary,
@@ -194,7 +199,7 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
     On on(device);
     device_ = device;
     // scratch first, so the slots take what is really left
-    const size_t scratch = scratch_bytes(n_ff);
+    const size_t scratch = scratch_bytes(g_cap, n_ff, g_min_scratch);
     const bool alloc_ok =
         ck(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err) &&
         ck(cudaStreamCreateWithFlags(&refill_, cudaStreamNonBlocking), "refill stream", err) &&

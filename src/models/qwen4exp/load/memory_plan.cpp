@@ -223,7 +223,8 @@ std::vector<model::CardMemory> peer_cards(const model::MemoryAsk& ask, const Opt
     std::vector<uint64_t> keep(ask.cards.size(), 0);
     for (size_t i = 1; i < ask.cards.size(); ++i) {
         engine_local::PeerKeep t;
-        t.tier = core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) + serve::kStartRuntimeBytes;
+        t.tier = core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff, generate::kPeerEntries,
+                                                          generate::peer_min_scratch_bytes()) + serve::kStartRuntimeBytes;
         t.pin_map = core::pin_mapping_bytes(pinned);
         t.split = i == 1 ? peer_split_bound(o, g, head, n_vocab, ask.cards[0].device, ask.cards[i].device) : 0;
         t.prompt = (i == 1 ? prompt_bytes : 0) + adapters;

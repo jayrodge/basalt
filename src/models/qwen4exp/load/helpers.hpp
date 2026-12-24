@@ -54,6 +54,13 @@ double link_gbps(bool reproducible, std::string* how = nullptr, const std::funct
 /// no room for them on either card.
 bool peer_moe_tail_ok();
 
+/// Peer buffers cover a wide verify window. The grouped expert kernel also sets a scratch minimum.
+inline constexpr int64_t kPeerEntries = 64 * 10;
+inline size_t peer_min_scratch_bytes() {
+    return (size_t) basalt::kernels::moe_hit_grouped_scratch_bytes(basalt::kernels::cpu::MAXT * 10,
+                                                                 basalt::kernels::cpu::H, basalt::kernels::cpu::FF);
+}
+
 // The resident RAM mode and the adaptive tier.  A swap copies `in` (held in RAM) into the slot of `out` (held only
 // by that slot).  Before the slot is overwritten, `out`'s bytes are copied back from it into an exchange buffer, so
 // the CPU computes `out` from RAM while the swap is in flight; when the swap has landed, `commit_exchanges` moves
