@@ -64,6 +64,7 @@ struct PinFacts {
     bool peer_exclusive = false;   // experts the peer holds have no RAM copy (--peer-exclusive)
     uint64_t peer_room = 0;        // what the peer's expert tier may hold
     uint64_t resident_budget = 0;  // --resident-budget-gib (0: none)
+    uint64_t pinnable_ram = UINT64_MAX;  // only the expert copy's locked prefix (0: all pageable)
     bool ram_known = false;
     uint64_t pinnable = 0;         // the RAM that can be locked
     uint64_t ram_reserve = 0;      // the RAM the tiers leave free
@@ -122,7 +123,7 @@ inline PinBytes pinned_after_cache(const PinFacts& f) {
     const uint64_t ram = f.resident_budget > 0 ? f.resident_budget
                        : f.ram_known         ? less(f.pinnable, f.ram_reserve + f.checkpoints)
                                              : f.expert_bytes;
-    b.experts = std::min(outside + lent, ram);
+    b.experts = std::min({outside + lent, ram, f.pinnable_ram});
     return b;
 }
 

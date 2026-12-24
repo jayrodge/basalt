@@ -96,6 +96,15 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         o.mmap_experts = o.resident_cpu_experts = o.resident_pin = o.resident_soft = true;
         o.resident_headroom = 0;
         break;
+    case Flag::pinnable_ram_gib:
+        // 2^34 GiB is the first double whose byte count overflows uint64_t.
+        if (value.real < 0 || value.real >= (1ull << 34)) {
+            basalt::log::error("basalt", "%s needs a nonnegative number within range", row.name);
+            code = 2;
+            return true;
+        }
+        o.pinnable_ram = (uint64_t) (value.real * (1ull << 30));
+        break;
     case Flag::stats: o.stats = true; break;
     case Flag::profile: diag.profile = true; break;
     case Flag::wait_stats: diag.wait_stats = true; break;

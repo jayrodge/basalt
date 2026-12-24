@@ -283,6 +283,7 @@ int cache_size(Context& context) {
             pf.peer_exclusive = o.peer_exclusive;
             pf.peer_room = (uint64_t) peer_room_bytes;
             pf.resident_budget = o.resident_budget;
+            pf.pinnable_ram = o.pinnable_ram;
             basalt::platform::HostMemory hm;
             pf.ram_known = basalt::platform::host_available_memory(hm);
             const uint64_t ram_res = basalt::platform::ram_reserve();

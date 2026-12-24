@@ -27,6 +27,14 @@ CASES = [
     ("qwen4exp", ["--rope-scale", "2.5"], None, "rope.scale=2.5"),                    # a finite number
     ("qwen4exp", ["--rope-scale", "2.5x"], 2, "--rope-scale needs a finite number"),
     ("qwen4exp", ["--rope-scale", "nan"], 2, "--rope-scale needs a finite number"),
+    ("qwen4exp", [], None, f"qwen4exp.pinnable_ram={2**64 - 1}"),
+    ("qwen4exp", ["--pinnable-ram-gib", "34.97"], None, "qwen4exp.pinnable_ram=37548751585"),
+    ("qwen4exp", ["--pinnable-ram-gib", "34.97"], None, "qwen4exp.resident_cpu_experts=false"),
+    ("qwen4exp", ["--resident-budget-gib", "4", "--pinnable-ram-gib", "0"], None, "qwen4exp.pinnable_ram=0"),
+    ("qwen4exp", ["--pinnable-ram-gib", "-1"], 2, "--pinnable-ram-gib needs a nonnegative number within range"),
+    ("qwen4exp", ["--pinnable-ram-gib", "17179869184"], 2, "--pinnable-ram-gib needs a nonnegative number within range"),
+    ("qwen4exp", ["--pinnable-ram-gib", "inf"], 2, "--pinnable-ram-gib needs a finite number"),
+    ("mistral5", ["--pinnable-ram-gib", "1"], 2, "unknown argument: --pinnable-ram-gib"),
     ("-", ["--expert-cache", "auto"], None, "expert_cache=-1"),                       # a custom flag's number
     ("-", ["--expert-cache", "12x"], 2, "--expert-cache needs an integer within range"),
     ("qwen4exp", ["--prefill", "auto:16384x"], 2, "--prefill needs an integer within range"),

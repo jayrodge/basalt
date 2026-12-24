@@ -1,6 +1,7 @@
 """Several models behind one server: what the start checks of each entry, and the names two entries may share."""
 from __future__ import annotations
 
+import io
 import json
 import threading
 import time
@@ -22,7 +23,6 @@ class Startup(unittest.TestCase):
     def run_main(self, cfg, plan=None, refused=None, argv=(), listen=None, lazy=True):
         """main() to the end of the registration: (exit code, stderr, the plan calls, the registry). The server's own
         HTTP listener is a stand-in; the loop ends once every model has been checked."""
-        import io
         import sys
         import tempfile
         from serve import server
@@ -74,7 +74,7 @@ class Startup(unittest.TestCase):
                         "args": [], "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name}), \
                     mock.patch.object(server, "model_plan", side_effect=plan or (lambda *a: {"devices": "0", "cards": [{"smi": 0}]})) as p, \
                     mock.patch.object(server, "flag_refused", side_effect=refused or (lambda *a: False)), \
-                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers"}), \
+                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers", "--pinnable-ram-gib"}), \
                     mock.patch.object(server, "Registry", Spy), mock.patch.object(server.threading, "Thread", thread), \
                     mock.patch.object(server.time, "sleep", sleep), \
                     mock.patch.object(server, "serve", side_effect=listen or (lambda *a, **k: mock.MagicMock())):
@@ -170,6 +170,30 @@ class Startup(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls[0].args[3], ["--kv", "int8"])
         self.assertEqual(calls[1].args[3], [])
+
+    def test_pinnable_ram_inherited_overridden_or_unsupported(self):
+        flag = "--pinnable-ram-gib"
+
+        def refused(engine_bin, path, group):
+            return Path(path).name.startswith("other") and group[0] == flag
+
+        def plan(engine_bin, path, gpu, words, mode=None, share=None):
+            if words and refused(engine_bin, path, words):
+                raise ValueError(f"unknown argument: {flag}")
+            return {"devices": "0", "cards": []}
+
+        cfg = {"engine": {"pinnable-ram-gib": 34.97},
+               "models": [{"model": "a.basalt"}, {"model": "b.basalt", "pinnable-ram-gib": 0},
+                          {"model": "other.basalt"}, {"model": "other-explicit.basalt", "pinnable-ram-gib": 1}]}
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code, err, calls, reg = self.run_main(cfg, plan, refused)
+        self.assertEqual(code, 0, err)
+        words = {Path(c.args[1]).name: c.args[3] for c in calls}
+        self.assertEqual(words, {"a.basalt": [flag, "34.97"], "b.basalt": [flag, "0"],
+                                 "other.basalt": [], "other-explicit.basalt": [flag, "1"]})
+        self.assertIn("pinnable-ram-gib from the top level: this model has no such flag, skipped", out.getvalue())
+        self.assertEqual([s.state for s in reg.slots], ["ready", "ready", "ready", "failed"])
+        self.assertIn(f"other-explicit.basalt: unknown argument: {flag}", err)
 
     def test_a_context_past_the_maximum_stops_the_start(self):
         def plan(engine_bin, path, gpu, words, mode=None, share=None):

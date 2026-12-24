@@ -52,7 +52,9 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
     }
     if (total == 0) return true;
     // the RAM left over keeps the homes reserve free above the reserve (what the guard stops a request at)
-    const uint64_t budget = basalt::platform::ram_budget(nullptr, complement_pinned_ || top_pinned_);
+    // A capped copy spends its pin allowance at load. Even during compaction, new homes stay pageable.
+    const bool pin = pinnable_ram_ == UINT64_MAX && (complement_pinned_ || top_pinned_);
+    const uint64_t budget = basalt::platform::ram_budget(nullptr, pin);
     if (total > budget || homes_reserve_ > budget - total) {
         const uint64_t room = budget > homes_reserve_ ? budget - homes_reserve_ : 0;
         err = "the experts the cache gives back need " + std::to_string((total + (1u << 20) - 1) >> 20) +
@@ -72,7 +74,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
         }
         detail::HomeRegion r;
         r.bytes = bytes;
-        if (complement_pinned_ || top_pinned_) {
+        if (pin) {
             void* arena = nullptr;
             if (cudaHostAlloc(&arena, (size_t) bytes, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess) {
                 void* alias = nullptr;
@@ -94,7 +96,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
                 homes_abort();
                 return false;
             }
-            if (complement_locked_ > 0 || top_locked_ > 0)
+            if (pinnable_ram_ == UINT64_MAX && (complement_locked_ > 0 || top_locked_ > 0))
                 r.locked = basalt::platform::lock_resident(r.arena, bytes).locked_bytes;
         }
         r.base = homes_next_;
@@ -212,6 +214,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
                                   const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count) {
     count = 0;
     if (!complement_ready_ || top_arena_ != nullptr || !override_.empty() || !staged_.empty()) return 0;
+    if (pinnable_ram_ != UINT64_MAX) pin = false;
     basalt::platform::HostMemory hm;
     if (!basalt::platform::host_available_memory(hm)) return 0;
     const uint64_t ram_res = basalt::platform::ram_reserve();
@@ -334,7 +337,8 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
         return false;
     }
     void* p = nullptr;   // page-locked when the pinnable RAM has room, else ordinary memory
-    if (total <= platform::ram_budget() && cudaHostAlloc(&p, total, cudaHostAllocDefault) == cudaSuccess &&
+    if (pinnable_ram_ == UINT64_MAX && total <= platform::ram_budget() &&
+        cudaHostAlloc(&p, total, cudaHostAllocDefault) == cudaSuccess &&
         p != nullptr) {
         xstage_pinned_ = true;
     } else {

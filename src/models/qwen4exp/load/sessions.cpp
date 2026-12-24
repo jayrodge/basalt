@@ -442,7 +442,7 @@ int sessions(Context& context) {
         const bool slot_windows = cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
         const bool pf_borrow = *context.pf_borrow;
         const uint64_t pin_map_est = (o.serve && o.resident_cpu_experts && o.resident_pin)
-            ? basalt::core::pin_mapping_bytes(*context.expert_total_bytes) : 0;
+            ? basalt::core::pin_mapping_bytes(std::min(*context.expert_total_bytes, o.pinnable_ram)) : 0;
         int fit = o.batch;   // the slots every stage could carve
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;

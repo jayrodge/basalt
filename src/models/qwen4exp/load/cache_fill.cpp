@@ -282,7 +282,8 @@ int cache_fill(Context& context) {
                 spc.batch_graphs = (uint64_t) (basalt::core::Verifier::batch_graph_count(rows) * kBatchGraphReservePerCount);
             spc.pin_map = context.pin_map_bytes > 0
                 ? context.pin_map_bytes
-                : (o.resident_cpu_experts && o.resident_pin ? basalt::core::pin_mapping_bytes(expert_total_bytes) : 0);
+                : (o.resident_cpu_experts && o.resident_pin
+                       ? basalt::core::pin_mapping_bytes(std::min(expert_total_bytes, o.pinnable_ram)) : 0);
             return stage_post_cache_bytes(spc);
         };
         uint64_t post_b = 0;

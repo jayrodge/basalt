@@ -127,6 +127,8 @@ int main() {
     PinFacts budget = lend;
     budget.resident_budget = 700 * MiB;
     check(pinned_after_cache(budget).experts == 700 * MiB, "a resident budget bounds the copy");
+    budget.pinnable_ram = GiB;
+    check(pinned_after_cache(budget).experts == 700 * MiB, "a larger pin cap cannot raise the resident budget");
     PinFacts tight = base;
     tight.pinnable = 3000 * MiB;
     tight.ram_reserve = 1000 * MiB;
@@ -138,6 +140,12 @@ int main() {
     const PinBytes ub = pinned_after_cache(topup);
     check(ub.checkpoints == 2300 * MiB && ub.experts == 500 * MiB,
           "the slots' top-up is mapped too, but takes only the RAM the copy leaves");
+    topup.pinnable_ram = 200 * MiB;
+    const PinBytes capped = pinned_after_cache(topup);
+    check(capped.experts == 200 * MiB && capped.checkpoints == ub.checkpoints,
+          "the pin cap applies only to experts, leaving the checkpoint pool and top-up intact");
+    topup.pinnable_ram = 0;
+    check(pinned_after_cache(topup).total() == ub.checkpoints, "a zero pin cap still maps the checkpoints");
     PinFacts peer = base;
     peer.peer_exclusive = true;
     peer.peer_room = 300 * MiB;

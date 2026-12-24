@@ -39,6 +39,7 @@ int resident_load(Context& context) {
     // streamed during a prompt and copied back after it, so those are kept in RAM too as far as RAM allows.  The
     // bytes are the file's bytes and the placement is the same, so the answers are the plain mmap mode's; the
     // share-of-pinned figure above (which sizes the prompt path) is left as the mmap mode's for the same reason.
+    src.set_pinnable_ram(o.pinnable_ram);
     const bool tp_all_vram = context.tp != nullptr && context.tp->active && cache_fill_bytes >= expert_total_bytes;
     const bool skip_uma_resident = !tp_all_vram && basalt::core::current_device_integrated() && cache_fill_bytes >= expert_total_bytes &&
                                    stages.empty() && !o.resident_budget_given;
@@ -189,7 +190,8 @@ int resident_load(Context& context) {
                 basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
                                      "cache; adaptive swaps %s",
                              (double) src.resident_bytes() / 1073741824.0,
-                             src.complement_pinned() ? "page-locked" : src.locked_bytes() > 0 ? "locked" : "pageable",
+                             src.complement_pinned() ? (src.pinned_bytes() < src.resident_bytes() ? "partly page-locked" : "page-locked")
+                                                     : src.locked_bytes() > 0 ? "locked" : "pageable",
                              (long long) xcache.resident(),
                              o.adapt_every > 0 && o.adapt_swaps > 0 ? "on" : "off");
                 measure_pinned_share();   // the loans sized from here on see the pinned complement
@@ -212,6 +214,9 @@ int resident_load(Context& context) {
             return 1;
         }
     }
+    if (o.pinnable_ram != UINT64_MAX && !src.resident_bytes())
+        basalt::log::info("basalt generate", "expert RAM: limit %llu bytes, registered 0 bytes, pageable 0 bytes "
+                                             "(no resident expert arena)", (unsigned long long) o.pinnable_ram);
     // the peer's swaps keep their experts in RAM or on a GPU, never only in the file
     if (o.peer_exclusive && peer.valid() && srcp == &src && src.complement_ready()) peer.set_exclusive(&src);
     return prompt_split(context);

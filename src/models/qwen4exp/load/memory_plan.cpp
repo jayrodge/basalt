@@ -526,7 +526,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // drafter's windows are the planned ones (planned_spec)
     Options r = o;
     if (r.expert_profile.empty()) r.expert_profile = k.profile;
-    (void) cli::resolve_model_options(r, split);
+    if (cli::resolve_model_options(r, split) && r.pinnable_ram != UINT64_MAX) {
+        p.reason = "qwen4exp: invalid model options (see the preceding error)";
+        return;
+    }
     const int spec = o.plan_spec;
     r.spec = spec;
     const auto peer_prompt = o.serve && peer && r.prefill_chunk > 0
@@ -669,6 +672,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         pf.lend_auto = r.prefill_auto;
         pf.kv_tail_bytes = (c.kv_full - c.kv) * (uint64_t) sessions;
         pf.resident_budget = r.resident_budget;
+        pf.pinnable_ram = r.pinnable_ram;
         pf.ram_known = true;
         pf.pinnable = ask.host_available;
         pf.checkpoints = checkpoints;

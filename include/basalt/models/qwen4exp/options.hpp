@@ -48,6 +48,7 @@ struct Options : CommonOptions {
     /// page-locked when the driver allows (else locked in the working set), the RAM reserve as headroom, and plain mmap
     /// (with a warning) when even the experts no slot holds do not fit.
     bool resident_pin = false;
+    uint64_t pinnable_ram = UINT64_MAX;   ///< resident expert arena pin limit in bytes, including swap slots (unset: automatic)
     uint64_t resident_headroom = 8ull << 30;
     bool resident_soft = false;
     bool resident_cpu_explicit = false;   // --resident-cpu-experts given by itself (not only implied)

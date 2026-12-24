@@ -266,6 +266,9 @@ public:
     /// The size check is not a formality: a short file would fault at the END of a long sequence, and an over-long one
     /// means the file is not the one the geometry came from.  Refuses with the two numbers.
     bool open(const FileRange& experts, int64_t n_layers, int64_t n_expert, std::string& err);
+    /// Before planning the copy, cap its registration independently of the resident expert budget.
+    /// With a cap the unregistered tail and later additions stay pageable.
+    void set_pinnable_ram(uint64_t bytes) { pinnable_ram_ = bytes; }
     /// Pin a compact host mirror of experts absent from a fully filled static GPU cache. The mmap remains open as a
     /// fallback for later cache reloads. This is opt-in because the complement may still be a large allocation.
     ///
@@ -484,6 +487,7 @@ private:
     std::vector<uint64_t> complement_slice_at_;
     std::vector<const uint8_t*> complement_slice_dev_;
     uint64_t complement_bytes_ = 0;
+    uint64_t pinnable_ram_ = UINT64_MAX;
     bool complement_all_devices_ = true;      ///< host VMM scope for complement_allocation_
     // the top-up region: offsets from complement_bytes_ on lie in it
     void* top_arena_ = nullptr;
@@ -523,7 +527,6 @@ private:
         double reg_s = 0;
         bool pinned_ok = false;
         std::string note;
-        bool pin = false;
         std::chrono::steady_clock::time_point pin_t0{};
         double alloc_s = 0;
         uint64_t read_bytes = 0;
@@ -534,7 +537,7 @@ private:
         bool register_arena = false;    ///< by a registration with the driver (else a working-set lock)
         std::vector<uint64_t> bounds;   ///< where a refused registration may be cut
     } pending_complement_;
-    /// Pins the landed copy: registered (mapped) where the driver takes it, the rest locked in the working set.
+    /// Register the landed copy. Only an uncapped copy may lock the remaining pages in the working set.
     void pin_landed_complement();
     /// Frees a copy whose reads failed.
     void release_complement();

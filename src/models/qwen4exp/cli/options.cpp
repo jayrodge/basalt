@@ -52,6 +52,10 @@ std::optional<int> resolve_model_options(Options& o, bool multi_gpu) {
         o.resident_headroom = 0;
     }
     if (!o.adapt_every_given && o.serve && !multi_gpu) o.adapt_every = 1;
+    if (o.pinnable_ram != UINT64_MAX && (!o.mmap_experts || !o.resident_cpu_experts || !o.resident_pin)) {
+        basalt::log::error("basalt generate", "--pinnable-ram-gib requires resident mode (--resident-experts)");
+        return 2;
+    }
     if (o.mmap_experts && !o.shared_expert_arena.empty()) {
         basalt::log::error("basalt generate", "--shared-expert-arena backs the resident arena and cannot be used with --mmap-experts");
         return 2;

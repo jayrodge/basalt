@@ -429,6 +429,30 @@ Basalt refuses settings that would leave the machine without memory, and never s
   to ... GiB`). An explicit `--resident-budget-gib` is not lowered by that roof; it is still bounded by the free RAM
   above the reserve.
 
+### Limiting page-locked expert RAM on Qwen4 and Flash-Next
+
+Use `--resident-experts --resident-budget-gib 40 --pinnable-ram-gib 34.97` to keep up to 40 GiB of expert
+weights in RAM and let CUDA register at most 34.97 GiB of the resident arena. The arena includes spare places for
+adaptive swaps. Registration follows the expert ranking when available and stops at a whole slot. The remaining
+data stays in pageable RAM, which can make transfers slower. Use numeric `0` to keep the entire arena pageable.
+Omit the option to keep the automatic pinning policy.
+
+The same settings work in a server configuration.
+
+```json
+{"engine": {"resident-experts": true, "resident-budget-gib": 40, "pinnable-ram-gib": 34.97}}
+```
+
+Use a model entry to override the server setting for that model. The server skips a global setting for models
+that do not support it and rejects an explicit unsupported setting on a model entry. The limit requires resident
+mode, which a profile normally enables. It applies per engine. Staging buffers, checkpoints and KV memory have
+separate budgets.
+
+The RAM floor and the automatic Windows and WSL2 limits still apply. If the rounded host VMM allocation would
+exceed the limit, Basalt uses ordinary RAM and tries to register a prefix. The driver can grant less or refuse
+registration. Startup reports the requested limit, registered bytes (including any padding), pageable bytes
+and the number of layers with pageable experts. A smaller registered prefix leaves more data pageable.
+
 ## Vision: `--vision`
 
 `--vision off | dynamic | cpu | <GPU number>` (config: `"vision"` in a model entry or in the top-level `engine`; not in `server`). The encoder is Basalt's own, and all modes give bitwise

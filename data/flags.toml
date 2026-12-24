@@ -403,6 +403,9 @@ resident-experts.doc = {type = "switch", default = "on with a profile", text = "
 resident-budget-gib.flag = {value = "N", type = "custom"}
 resident-budget-gib.help = "the resident mode with at most N GiB of experts in RAM (hottest first;\nauto when not set: what fits);\nthe page-locked copy can be smaller to leave the RAM floor free."
 resident-budget-gib.doc = {type = "GiB", default = "auto", text = "At most N GiB of experts in RAM, hottest first."}
+pinnable-ram-gib.flag = {value = "N", type = "f64", models = ["qwen4exp"]}
+pinnable-ram-gib.help = "Qwen4 and Flash-Next: pin up to N GiB of the resident expert arena,\nincluding swap slots. The rest stays pageable. 0 disables pinning for this arena.\nDoes not enable resident mode or limit staging or KV memory."
+pinnable-ram-gib.doc = {type = "GiB", default = "auto", text = "Qwen4 and Flash-Next. Pin up to N GiB of the resident expert arena, including swap slots. The rest stays pageable. Set 0 to keep the whole arena pageable. Does not enable resident mode or limit staging or KV memory."}
 diag-batch-check.flag = {by_hand = true}
 diag-batch-check.doc = {binary = "CLI", text = "With N sessions (2 or more: `--max-running N`) and a prompt: every session's windows alone from a fresh start against the same windows in company from a fresh start, bitwise. A control pass then runs the company pass again and must match it ([batched decoding](../architecture/batching.md)). On Qwen4-35B-A3B with a two-card split and the pipeline on, two more passes run. The staged pass must match the company pass bitwise. The overlapped pass must match each session's window run alone (measured on Qwen4-35B-A3B only)."}
 diag-drafter-gpu.flag = {value = "N", type = "int", default = -1, models = ["deepseek41"], by_hand = true}

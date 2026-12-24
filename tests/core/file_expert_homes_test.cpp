@@ -3,12 +3,15 @@
 // file and a small GPU expert cache; needs a CUDA device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/expert_source.hpp"
+#include "basalt/core/ram_load.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
+#include "basalt/platform/memory.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -73,6 +76,76 @@ int run() {
             const int32_t slot = cache.admit(l, e);
             require(slot >= 0 && cache.fill_slot_blocking(slot, src.blob(l, e), err, (int64_t) blob), "cache fill " + err);
         }
+
+    // Keep two ranked experts and their swap places. A pin limit halfway through the second must stop at the first.
+    const std::vector<std::pair<int32_t, int32_t>> rank = {{0, held}, {0, held + 1}};
+    const uint64_t stride = detail::cache_complement_stride(blob, basalt::platform::system_page_size());
+    const auto registered = [](const uint8_t* p) {
+        cudaPointerAttributes attr{};
+        require(cudaPointerGetAttributes(&attr, p) == cudaSuccess, "query host registration");
+        return attr.type == cudaMemoryTypeHost;
+    };
+    constexpr uint64_t unset = ~uint64_t{0};
+    bool registration_works = false;
+    for (uint64_t limit : {unset, uint64_t{0}, stride - 1, stride + stride / 2}) {
+        FileExpertSource copy;
+        require(copy.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
+        copy.set_spares(8);
+        if (limit != unset) copy.set_pinnable_ram(limit);
+        require(copy.pin_cache_complement(cache, err, true, {}, -1, 0, 2 * stride, &rank), err);
+        require(copy.spares_free() == 8, "pin limit dropped swap places");
+        for (const auto& [l, e] : rank)
+            require(copy.equals_file(l, e, copy.resident_blob(l, e)), "pin limit dropped or changed a resident expert");
+        if (limit == unset) {
+            registration_works = copy.pinned(0, held) && !copy.complement_allocation_pinned();
+            continue;
+        }
+        const bool first = limit >= stride && (registration_works || copy.complement_pinned());
+        require(copy.pinned_bytes() == (first ? stride : 0) && copy.locked_bytes() == 0,
+                "pin split a slot or locked the tail");
+        for (const auto& [l, e] : rank) {
+            const bool pinned = first && e == held;
+            require(copy.pinned(l, e) == pinned && (copy.device_alias(l, e) != nullptr) == pinned, "wrong pin or alias");
+            require(registered(copy.resident_blob(l, e)) == pinned, "driver registration differs from the pinned prefix");
+        }
+        if (!first) continue;
+        std::vector<uint8_t*> home;
+        require(copy.homes_take({{0, 0}}, err, home), err);
+        require(home.size() == 1 && copy.copy_blob(0, 0, home[0]), "fill the new home");
+        copy.homes_commit();
+        require(!copy.pinned(0, 0) && !copy.device_alias(0, 0), "a new home exceeded the pin limit");
+    }
+
+    // Leave just two experts outside the GPU tiers. A short profile prioritizes the later one without dropping the other.
+    std::vector<std::pair<int32_t, int32_t>> other_gpu;
+    for (int32_t l = 0; l < layers; ++l)
+        for (int32_t e = held; e < experts; ++e)
+            if (l || e >= held + 2) other_gpu.emplace_back(l, e);
+    const std::vector<std::pair<int32_t, int32_t>> priority = {{0, held + 1}};
+    for (uint64_t limit : {stride, 2 * stride}) {
+        FileExpertSource copy;
+        require(copy.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
+        copy.set_pinnable_ram(limit);
+        require(copy.pin_cache_complement(cache, err, true, other_gpu, -1, 0, 0, &priority), err);
+        const auto* cold = copy.resident_blob(0, held);
+        const auto* hot = copy.resident_blob(0, held + 1);
+        require(copy.equals_file(0, held, cold) && copy.equals_file(0, held + 1, hot), "short profile changed the RAM copy");
+        if (!registration_works && !copy.complement_pinned()) continue;
+        require(copy.pinned_bytes() == limit && copy.pinned(0, held + 1) && copy.pinned(0, held) == (limit == 2 * stride),
+                "pin order ignored the profile");
+        if (limit == stride || copy.complement_allocation_pinned()) continue;
+
+        // Both experts fit exactly. Even after a wake the allocation's trailing padding must stay unregistered.
+        require(ram_padded(limit) > limit, "fixture must include padding");
+        const auto* padding = std::min(cold, hot) + limit;
+        require(!registered(padding), "registered beyond the cap at load");
+        if (copy.device_alias(0, held) != cold || copy.device_alias(0, held + 1) != hot) continue;
+        require(copy.unpin_complement(err), err);
+        copy.repin_start(1);
+        require(copy.repin_finish(err), err);
+        require(registered(hot) && registered(cold) && !registered(padding), "wake changed the registration boundary");
+    }
+
     require(src.pin_cache_complement(cache, err, false, {}, -1, 0), err);
     require(src.reserve_exchanges(4, err), err);
 
