@@ -171,6 +171,19 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual([c.name for c in calls], ["get_weather", "f"])
                 self.assertEqual(calls[0].arguments, {"city": "Paris"})
 
+    def test_a_second_opener_ends_a_header_without_args(self):
+        bad = "[TOOL_CALLS]unfinished"
+        good = '[TOOL_CALLS]get_weather[ARGS]{"city":"[TOOL_CALLS]"}'
+        for step in (1, 7, len(bad + good)):
+            with self.subTest(step=step):
+                text = bad + good
+                ev = parse([text[i:i + step] for i in range(0, len(text), step)])
+                self.assertEqual("".join(e.text for e in ev if e.kind == "content"), bad)
+                self.assertEqual([(e.call.name, e.call.arguments) for e in ev if e.kind == "tool_call"],
+                                 [("get_weather", {"city": "[TOOL_CALLS]"})])
+        ev = parse([bad, "[TOOL_CALLS]get_weath"], capped=True)
+        self.assertEqual([(e.kind, e.text) for e in ev], [("content", bad)])
+
     def test_a_call_the_token_cap_cuts_is_dropped_not_text(self):
         head, call = "[THINK]t[/THINK]Looking.", '[TOOL_CALLS]get_weather[ARGS]{"city": "Paris"}'
         content = lambda ev: "".join(e.text for e in ev if e.kind == "content")

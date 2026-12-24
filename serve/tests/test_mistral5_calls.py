@@ -203,6 +203,21 @@ class Replies(Base):
         self.assertEqual(self.streamed({"messages": self.MSG, "tools": TOOLS}),
                          ("", "", [("get_weather", raw)], "tool_calls"))
 
+    def test_valid_call_after_a_header_without_args(self):
+        bad = "[TOOL_CALLS]get_weather"
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                svc = self.service(bad + "[TOOL_CALLS]time[ARGS]{}")
+                req = {"messages": self.MSG, "tools": TOOLS, "stream": stream, "max_tokens": 200}
+                messages, tools, kw = svc.dialect.openai_to_messages(req)
+                ids, thinking, limit = svc.prepare(messages, tools, kw, 200)
+                chunks = openai_chunks(svc, req, ids, thinking, tools, limit, threading.Event())
+                choice = openai_collect(chunks)["choices"][0]
+                self.assertEqual(choice["finish_reason"], "tool_calls")
+                self.assertEqual(choice["message"]["content"], bad)
+                self.assertEqual([c["function"] for c in choice["message"]["tool_calls"]],
+                                 [{"name": "time", "arguments": "{}"}])
+
     def test_valid_call_after_invalid_arguments_still_streams(self):
         bad = '[TOOL_CALLS]get_weather[ARGS]{"city":'
         self.serve(bad + '[TOOL_CALLS]time[ARGS]{}')

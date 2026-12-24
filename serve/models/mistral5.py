@@ -344,6 +344,12 @@ class Mistral5Parser:
         # a call: its name up to [ARGS], then the arguments up to the next call
         if not self.name_done:
             at = buf.find(self._separator)
+            # A new opener before [ARGS] ends a malformed header. Keep it as text and read the next name.
+            nxt = buf.find(self._opener, 0, at if at >= 0 else len(buf))
+            if nxt >= 0:
+                self._emit(out, "content", CALL + buf[:nxt])
+                self.buf = buf[nxt + len(self._opener):]
+                return True
             if at < 0:
                 return False
             self.call = ToolCall(_unmark(buf[:at].strip()), {})
