@@ -4,6 +4,7 @@
 // the pool is reached.
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 
+#include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
@@ -102,6 +103,26 @@ int main() {
         d2.src = &src;
         basalt::core::expert_pool_dispatch_multi(d2, xw.data(), ids.data(), kRows + 1, kK, ow.data());
         if (!d2.failed || d2.fail_expert == 5) return fail("one row past the tables is refused");
+    }
+
+    // The device plan tags VRAM, bus, first peer, two further peers and a dropped route.
+    // Suppress file read-ahead via host_res so the unopened peer needs no residency table.
+    {
+        const int32_t ids[] = {0, 1, 2, 3, 4, -1};
+        const int32_t kinds[] = {0, 1, 2, 3, 4, -1};
+        const int32_t resident[kNE] = {};
+        basalt::core::PeerExperts peer;
+        basalt::core::GpuPlanSink sink;
+        sink.ext_kind = kinds;
+        ExpertDispatch d;
+        d.n_expert = kNE;
+        d.src = &src;
+        d.host_res = resident;
+        d.peer = &peer;
+        d.plan = &sink;
+        basalt::core::expert_pool_dispatch_multi(d, x.data(), ids, 2, 3, out.data());
+        if (d.failed || d.cache_hits != 1 || d.offload_entries != 4) return fail("device plan hits and offloads");
+        if (d.peer_entries != 3) return fail("all three peers count as peer hits, leaving only one bus copy");
     }
 
     std::puts("expert dispatch: job_of is empty after every exit, a plan without a residency table is a miss, and the tables hold the widest window");

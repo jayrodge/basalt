@@ -229,7 +229,7 @@ struct GpuPlanSink {
     /// Raises flag B: the PCIe groups of this layer are planned and the graph may stage them.
     void (*staged)(void* ctx) = nullptr;
     void* ctx = nullptr;
-    /// the window planned this layer on the device; ext_kind[i] is entry i's tier (0 CUDA0, 2 the peer, -1 the CPU).
+    /// the window planned this layer on the device; ext_kind[i] is entry i's tier (0 CUDA0, 2 or higher a peer, -1 the CPU).
     /// The pool then computes only the CPU entries, publishes no plan and launches no peer.
     const int32_t* ext_kind = nullptr;
 };
