@@ -34,8 +34,8 @@ struct CardRoom {
     uint64_t reclaimed = 0;  ///< of `free`: what processes the start replaces hold now (--plan-reclaim-mib)
 };
 
-/// Count released card memory up to the card total and, for a shared pool, its host limits.
-void reclaim(CardRoom& r, uint64_t bytes, const platform::HostMemory* shared = nullptr);
+/// `bytes` more of the card counted free, up to its total.
+void reclaim(CardRoom& r, uint64_t bytes);
 
 /// What a planner reads from the pack, kept for every plan of one ask and its copies: memory_json plans the asked flags,
 /// then each KV format's largest contexts over the same pack, flags and cards, so a planner reads and parses its inputs

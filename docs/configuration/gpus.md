@@ -127,8 +127,9 @@ as `reclaimed`. To see what the server holds on each card, run `nvidia-smi --que
 For RAM, pass `host:MIB` alone or alongside the cards. Count only RAM the replacement will be able to use, such as a
 page-locked copy of the experts. On Linux, assume both servers run in the same cgroup. On Windows, the plan assumes
 no extra commit capacity. GPU entries alone leave `host.available` unchanged. On an integrated GPU, the plan uses
-the adjusted RAM reading for the shared pool. With both records, any additional card credit stays within the
-container and commit limits. Count each shared page only once.
+the adjusted RAM reading for the shared pool. If the GPU also has dedicated memory, list shared pages under
+`host` and dedicated memory under the GPU number. Container limits apply only to the shared part. Count each
+page once.
 
 ```
 basalt --model pack.basalt --serve --kv int8 --gpu 0,1 --gpu-mode peer --plan-reclaim-mib 0:21504,1:3100,host:8192 --gpu-plan

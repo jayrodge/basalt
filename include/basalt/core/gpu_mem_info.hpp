@@ -108,6 +108,20 @@ inline void carveout_integrated_memory(size_t runtime_free, size_t runtime_total
     out_free = (size_t) bound;
 }
 
+/// A replacement plan supplies the projected host reading. Keep the dedicated part of the same GPU reading so
+/// a cgroup bounds only shared memory, and commit never cuts into the dedicated memory actually freed.
+struct IntegratedMemoryPlan {
+    const platform::HostMemory& host;
+    uint64_t own_free = 0, own_total = 0;
+
+    uint64_t card_credit(uint64_t free, uint64_t bytes) const {
+        const uint64_t own = std::min(own_free, own_total);
+        const uint64_t released = own + std::min(bytes, own_total - own);
+        const uint64_t limit = unified_pool_available(host.cgroup_limit, released, host.commit_available);
+        return std::min(bytes, limit > free ? limit - free : 0);
+    }
+};
+
 /// cudaMemGetInfo, with an integrated GPU's free memory bounded against host availability.
 ///
 /// A discrete card whose driver pages device memory out to system memory reports a per-process runtime budget rather
@@ -118,8 +132,7 @@ inline void carveout_integrated_memory(size_t runtime_free, size_t runtime_total
 ///
 /// An integrated GPU with a carve-out in NVML uses `carveout_integrated_memory` so shared unified memory beyond the
 /// carve-out remains usable without exceeding physical RAM or commit headroom.
-/// A replacement plan can supply the RAM available after the outgoing server exits.
-inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes, uint64_t planned_host = 0) {
+inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes, IntegratedMemoryPlan* plan = nullptr) {
     const cudaError_t e = cudaMemGetInfo(free_bytes, total_bytes);
     if (e != cudaSuccess) return e;
     if (!current_device_integrated()) {
@@ -133,15 +146,20 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes, uint64_
         }
         return e;
     }
-    const uint64_t host = planned_host ? planned_host : basalt::platform::available_memory();
+    const uint64_t host = plan ? plan->host.available : basalt::platform::available_memory();
     size_t own_free = 0, own_total = 0;
     if (nvml_device_memory(own_free, own_total)) {
+        if (plan) {
+            plan->own_free = own_free;
+            plan->own_total = own_total;
+        }
+        const auto commit = plan ? std::optional<uint64_t>(plan->host.commit_available) : basalt::platform::available_commit();
         carveout_integrated_memory(*free_bytes, *total_bytes, own_free, own_total, host,
-                                   basalt::platform::total_physical_memory(), basalt::platform::available_commit(),
-                                   *free_bytes, *total_bytes);
+                                   basalt::platform::total_physical_memory(), commit, *free_bytes, *total_bytes);
         return e;
     }
-    *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, host);
+    // A planned reading is known even when no RAM is available.
+    *free_bytes = plan ? std::min<uint64_t>(*total_bytes, host) : integrated_free_bytes(*free_bytes, *total_bytes, host);
     return e;
 }
 

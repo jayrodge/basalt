@@ -481,14 +481,16 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
         r.visible = c.index;
         const basalt::core::OnDevice on(c.device);
         size_t free_b = 0, total_b = 0;
-        const auto* shared = host_bytes && ask.host_known && basalt::core::current_device_integrated() ? &ask.host : nullptr;
-        if (basalt::core::gpu_mem_info(&free_b, &total_b, shared ? shared->available : 0) != cudaSuccess) {
+        basalt::core::IntegratedMemoryPlan pool{ask.host};
+        const bool shared = host_bytes && ask.host_known && basalt::core::current_device_integrated();
+        if (basalt::core::gpu_mem_info(&free_b, &total_b, shared ? &pool : nullptr) != cudaSuccess) {
             (void) cudaGetLastError();
             return basalt::model::memory_null_json(c.label + ": its free memory cannot be read");
         }
         r.free = free_b;
         r.total = total_b;
-        basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index), shared);
+        const uint64_t bytes = basalt::program::reclaim_of(o.plan_reclaim, c.index);
+        basalt::model::reclaim(r, shared ? pool.card_credit(r.free, bytes) : bytes);
         if (shared) c.free = r.free;   // automatic split shares use the cards in the load request
         ask.cards.push_back(r);
     }

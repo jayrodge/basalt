@@ -30,6 +30,32 @@ int main() {
     check(integrated_free_bytes((size_t) gib(8), total, 0) == (size_t) gib(8), "no host reading keeps the runtime's");
     check(integrated_free_bytes((size_t) gib(200), total, 0) == total, "the runtime's reading at most the total");
 
+    // A replacement may free both shared RAM and dedicated card memory. Only the shared part uses the cgroup.
+    {
+        basalt::platform::HostMemory host;
+        host.cgroup_limit = gib(16);
+        IntegratedMemoryPlan plan{host};
+        check(plan.card_credit(gib(16), gib(2)) == 0, "host credit already filled the shared pool");
+        plan.own_free = gib(2);
+        plan.own_total = gib(4);
+        check(plan.card_credit(gib(18), gib(2)) == gib(2), "dedicated credit survives a full cgroup");
+        check(plan.card_credit(gib(18), gib(8)) == gib(2), "excess shared credit stops at the cgroup limit");
+        check(plan.card_credit(gib(17), gib(2)) == gib(2), "partly full cgroup leaves dedicated memory alone");
+        host.cgroup_limit = gib(4);
+        plan.own_free = gib(10);
+        plan.own_total = gib(16);
+        check(plan.card_credit(gib(10), gib(2)) == gib(2), "dedicated pool larger than the cgroup");
+    }
+    {
+        const auto host = basalt::platform::commit_limited_memory(gib(8), gib(0.5));
+        IntegratedMemoryPlan plan{host};
+        check(plan.card_credit(gib(0.375), gib(1)) == gib(0.125), "shared credit respects commit");
+        plan.own_free = gib(0.25);
+        plan.own_total = gib(4);
+        check(plan.card_credit(gib(0.5), gib(0.125)) == 0, "unused dedicated capacity cannot raise commit");
+        check(plan.card_credit(gib(0.5), gib(1)) == gib(0.75), "commit cannot shrink the released carve-out");
+    }
+
     // integrated GPU with a dedicated carve-out and a larger shared runtime segment
     {
         size_t out_f = 0, out_t = 0;
