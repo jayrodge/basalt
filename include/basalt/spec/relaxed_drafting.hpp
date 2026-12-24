@@ -1,7 +1,9 @@
 // Relaxed acceptance is opt-in. Only the verifier knows the probability after all sampling filters.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 
 namespace basalt::spec {
 
@@ -18,13 +20,18 @@ struct RelaxedDrafting {
     // Row i predicts window[i+1]. Once a draft is rejected the remaining rows have the wrong prefix.
     // Only committed picks may change the next window's tool state, so walk this window on a copy.
     template<class Probability>
-    void apply(const int32_t* window, int n, int32_t* picks, Probability probability) const {
+    void apply(const int32_t* window, int n, int32_t* picks, const std::vector<int64_t>& eos_ids,
+               Probability probability) const {
         if (!(threshold > 0.0f)) return;
+        // A custom end-of-turn id may be an ordinary vocabulary token.
+        const auto protected_token = [&](int32_t id) {
+            return id >= special_from || std::find(eos_ids.begin(), eos_ids.end(), id) != eos_ids.end();
+        };
         auto state = *this;
         for (int i = 0; i + 1 < n; ++i) {
             const int32_t draft = window[i + 1];
             if (draft != picks[i]) {
-                if (state.in_call || draft >= special_from || picks[i] >= special_from ||
+                if (state.in_call || protected_token(draft) || protected_token(picks[i]) ||
                     !(probability(i) >= threshold)) break;
                 picks[i] = draft;
             }

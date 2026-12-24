@@ -65,11 +65,11 @@ int run_draft_policy_test() {
         basalt::spec::RelaxedDrafting relax{0.5f, 100, 101, 102};
         const int32_t window[] = {0, 1, 2, 3, 4};
         int32_t picks[] = {1, 8, 7, 6, 5};
-        relax.apply(window, 5, picks, [](int i) { return i == 2 ? 0.49f : 0.5f; });
+        relax.apply(window, 5, picks, {}, [](int i) { return i == 2 ? 0.49f : 0.5f; });
         check(picks[0] == 1 && picks[1] == 2 && picks[2] == 7 && picks[3] == 6 && picks[4] == 5,
               "relax: keep a tie at the threshold, stop at the first rejection, leave the bonus alone");
         relax.threshold = 0.0f;
-        relax.apply(window, 5, picks, [](int) { return 1.0f; });
+        relax.apply(window, 5, picks, {}, [](int) { return 1.0f; });
         check(picks[2] == 7, "relax: an explicit zero keeps the original draws");
     }
     {
@@ -77,21 +77,28 @@ int run_draft_policy_test() {
         auto likely = [](int) { return 0.9f; };
         const int32_t window[] = {0, 101, 2, 102, 3};
         int32_t picks[] = {101, 7, 102, 8, 9};
-        relax.apply(window, 5, picks, likely);
+        relax.apply(window, 5, picks, {}, likely);
         check(picks[1] == 7 && picks[3] == 8 && !relax.in_call, "relax: a tool opens inside the window");
         relax.observe(101);
-        relax.apply(window + 1, 4, picks + 1, likely);
+        relax.apply(window + 1, 4, picks + 1, {}, likely);
         check(picks[1] == 7, "relax: a continued tool call stays exact");
         picks[1] = 2;
-        relax.apply(window + 1, 4, picks + 1, likely);
+        relax.apply(window + 1, 4, picks + 1, {}, likely);
         check(picks[3] == 3 && relax.in_call, "relax: resume after the close without committing speculative state");
         relax.observe(102);
         picks[0] = 1;
-        relax.apply(window, 5, picks, likely);
+        relax.apply(window, 5, picks, {}, likely);
         check(picks[0] == 1, "relax: a draft cannot insert a control token");
         picks[1] = 100;
-        relax.apply(window + 1, 4, picks + 1, likely);
+        relax.apply(window + 1, 4, picks + 1, {}, likely);
         check(picks[1] == 100, "relax: a draft cannot displace a control token");
+        picks[1] = 7;
+        relax.apply(window + 1, 4, picks + 1, {2}, likely);
+        check(picks[1] == 7, "relax: a draft cannot insert a custom stop");
+        relax.apply(window + 1, 4, picks + 1, {7}, likely);
+        check(picks[1] == 7, "relax: a draft cannot erase a custom stop");
+        relax.apply(window + 1, 4, picks + 1, {8}, likely);
+        check(picks[1] == 2, "relax: an unrelated stop does not disable drafting");
     }
     {
         DraftPolicy p(6);
