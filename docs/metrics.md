@@ -33,7 +33,8 @@ KV cache:
 its context running out. A KV refusal ends a request with `error` and counts in `basalt_kv_refused_total`.
 
 GPU memory: `basalt_gpu_memory_used_bytes{gpu,name}` and `basalt_gpu_memory_total_bytes{gpu,name}` per card,
-sampled once a second.
+sampled once a second. In a pool, `basalt_gpu_expert_slots` and `basalt_gpu_memory_part_bytes` report each
+replica's card separately under the same model name.
 
 Expert RAM:
 
@@ -43,6 +44,7 @@ Expert RAM:
 | `basalt_ram_experts_bytes` | gauge | Observed expert RAM in bytes rounded down to whole MiB. Includes pageable memory when present. Reported when the engine supplies a value, including zero. |
 
 In a replica pool, both gauges sum the values reported by the replicas. Pageable bytes can overlap across replicas.
+The host breakdown `basalt_ram_part_bytes{part="experts"}` caps the pool's expert RAM at measured RAM use.
 
 ## High-water marks
 

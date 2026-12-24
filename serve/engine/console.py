@@ -387,9 +387,21 @@ def hardware_view(now: dict, static: dict, info: dict, cards: dict, l3: list[lis
     if cores and len(l3) > 1:
         loads = [[cores[i] for i in g if i < len(cores)] for g in l3]
         hw["cpu_ccd"] = [round(sum(v) / len(v), 1) if v else None for v in loads]
-    cached, used = hw.pop("ram_cached", None), hw.get("ram_used")
-    hw["ram_parts"] = None
-    if isinstance(cached, int) and isinstance(used, int):
-        experts = min(used, int(info.get("ram_experts_mib") or 0) << 20)
-        hw["ram_parts"] = {"experts": experts, "page_cache": cached, "other": used - experts}
+    hw["ram_parts"] = _ram_parts(hw.get("ram_used"), hw.pop("ram_cached", None), info)
     return hw
+
+
+def _ram_parts(used, cached, info):
+    if not isinstance(cached, int) or not isinstance(used, int):
+        return None
+    experts = min(used, int(info.get("ram_experts_mib") or 0) << 20)
+    return {"experts": experts, "page_cache": cached, "other": used - experts}
+
+
+def pool_hardware(readings: list[dict], info: dict) -> dict:
+    """Replicas share one sampler, but each engine supplies the breakdown for its own card."""
+    hw = readings[0]
+    cards = {g["index"]: g for reading in readings for g in reading["gpus"] if g["expert_slots"] is not None}
+    gpus = [cards.get(g["index"], g) for g in hw["gpus"]]
+    cached = (hw["ram_parts"] or {}).get("page_cache")
+    return {**hw, "gpus": gpus, "ram_parts": _ram_parts(hw.get("ram_used"), cached, info)}

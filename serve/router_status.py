@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from serve.engine.console import pool_hardware
 from serve.service_core import REQUESTS_SHOWN
 from serve.service_status import pool_kv
 
@@ -65,6 +66,7 @@ class RouterStatus:
                     reported = [value for value in values if type(value) is int and value >= 0]
                     if reported:
                         m["engine"][key] = sum(reported)
+                m["hardware"] = pool_hardware([r["hardware"] for r in replicas], m["engine"])
         if combined and self.max_loaded > 1:
             with self.cv:
                 others = [r for s in self.active if s is not svc for r in self.replicas_for(s)]

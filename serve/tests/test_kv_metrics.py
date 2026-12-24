@@ -336,7 +336,7 @@ class PoolCounters(unittest.TestCase):
         self.assertEqual(sample(text, "basalt_request_queue_time_seconds_count" + M), 1)
 
 
-    def test_pool_sums_reported_expert_ram_gauges_for_prometheus(self):
+    def test_pool_reports_replica_memory_for_prometheus(self):
         from serve.router import Router
 
         tok = ByteTokenizer()
@@ -348,8 +348,14 @@ class PoolCounters(unittest.TestCase):
         svcs[0].gpu_index, svcs[1].gpu_index = 0, 1
         svcs[1].share_model_state(svcs[0])
         router = Router([svcs[0]], pools={svcs[0]: svcs})
-        httpd = serve(router, port=0)
-        router.stop_telemetry()
+        with mock.patch("serve.util.telemetry.Telemetry") as sampler:
+            sampler.return_value.snapshot.return_value = {
+                "static": {"gpus": [{"index": i, "bus": f"0000:0{i + 1}:00.0", "name": f"Card{i}"} for i in range(2)]},
+                "now": {"gpus": [{"index": i, "mem_used": 1 << 30} for i in range(2)],
+                        "ram_used": 16 << 30, "ram_cached": 1 << 30},
+                "history": {},
+            }
+            httpd = serve(router, port=0)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
 
@@ -368,20 +374,44 @@ class PoolCounters(unittest.TestCase):
         self.assertNotIn(ram, text)
         self.assertNotIn(requested, text)
 
-        engines[0].info.update(ram_experts_mib=8192, resident_budget_requested_bytes=24 << 30)
-        engines[1].info.update(ram_experts_mib=2048, resident_budget_requested_bytes=4 << 30)
+        engines[0].info.update(cards="0000:01:00.0/128/-/512/16", ram_experts_mib=8192,
+                               resident_budget_requested_bytes=24 << 30)
+        engines[1].info.update(cards="0000:02:00.0/64/-/256/0", ram_experts_mib=2048,
+                               resident_budget_requested_bytes=4 << 30)
         text = get(endpoint)
         self.assertEqual(sample(text, ram), 10 << 30)
         self.assertEqual(sample(text, requested), 28 << 30)
-        primary = json.loads(get("/metrics"))["engine"]
+        with self.subTest("host RAM"):
+            self.assertEqual(sample(text, 'basalt_ram_part_bytes{part="experts"}'), 10 << 30)
+            self.assertEqual(sample(text, 'basalt_ram_part_bytes{part="other"}'), 6 << 30)
+            self.assertEqual(sample(text, 'basalt_ram_part_bytes{part="page_cache"}'), 1 << 30)
+        for i, slots, experts, kv in ((0, 128, 512, 16), (1, 64, 256, 0)):
+            labels = f'{{model_name="M",gpu="{i}",name="Card{i}"'
+            with self.subTest(gpu=i):
+                self.assertEqual(sample(text, "basalt_gpu_expert_slots" + labels + "}"), slots)
+                for part, amount in (("experts", experts), ("kv", kv), ("other", 1024 - experts - kv)):
+                    metric = "basalt_gpu_memory_part_bytes" + labels + f',part="{part}"}}'
+                    self.assertEqual(sample(text, metric), amount << 20)
+        metrics = json.loads(get("/metrics"))
+        primary = metrics["engine"]
         self.assertEqual(primary["ram_experts_mib"], 8192)
         self.assertEqual(primary["resident_budget_requested_bytes"], 24 << 30)
+        self.assertEqual(metrics["hardware"]["ram_parts"]["experts"], 8 << 30)
+        self.assertEqual([g["expert_slots"] for g in metrics["hardware"]["gpus"]], [128, None])
+
+        engines[1].info["ram_experts_mib"] = 12288   # pageable memory can overlap across replicas
+        text = get(endpoint)
+        self.assertEqual(sample(text, ram), 20 << 30)
+        self.assertEqual(sample(text, 'basalt_ram_part_bytes{part="experts"}'), 16 << 30)
+        self.assertEqual(sample(text, 'basalt_ram_part_bytes{part="other"}'), 0)
 
         engines[0].info.clear()
-        engines[1].info["ram_experts_mib"] = 0
+        engines[1].info.update(cards="0000:02:00.0/0/-/0/0", ram_experts_mib=0)
         text = get(endpoint)
         self.assertEqual(sample(text, ram), 0)
         self.assertEqual(sample(text, requested), 4 << 30)
+        self.assertEqual(sample(text, 'basalt_gpu_expert_slots{model_name="M",gpu="1",name="Card1"}'), 0)
+        self.assertNotIn('basalt_gpu_expert_slots{model_name="M",gpu="0"', text)
 
 
 FAKE = r'''
