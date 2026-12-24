@@ -36,7 +36,7 @@ def stream_request(handler):
     return req, lines
 
 
-def _chunks_of(lines):
+def _chunks_of(handler, lines, defaults):
     """The body's lines after the request's as StreamingInputs: blank lines skipped, each one a {"prompt":
     text} or {"prompt_tokens": [ids]} object, with its optional "sampling" overrides and "max_tokens" cap
     (0 or -1: the rest of the context). ValueError for a line that is not one; the pump carries it to the
@@ -63,10 +63,21 @@ def _chunks_of(lines):
         sampling = obj.get("sampling")
         if sampling is not None and not isinstance(sampling, dict):
             raise ValueError("sampling: a JSON object")
-        own = dict(sampling) if sampling else None
+        own = {}
+        if sampling:
+            # A dynamic temperature's two bounds can come from different lines. Check them together,
+            # and take only raw sampler fields: the session owns the engine's grammar and logit bias.
+            merged = defaults.copy()
+            merged.update((k, v) for k, v in sampling.items() if v is not None)
+            own = handler._sampling_from_raw(merged, kobold=False)
+            for key in ("stop", "stop_sequences"):
+                if key in sampling:
+                    own[key] = sampling[key]
+            if sampling.get("max_new") is not None:
+                own["max_new"] = _checked_max_tokens(sampling, "max_new")
         if obj.get("max_tokens") is not None:
-            own = {**(own or {}), "max_new": _checked_max_tokens(obj, "max_tokens")}
-        yield StreamingInput(prompt, own)
+            own["max_new"] = _checked_max_tokens(obj, "max_tokens")
+        yield StreamingInput(prompt, own or None)
 
 
 class RawRoutes:
@@ -137,11 +148,12 @@ class RawRoutes:
                     temp = 1.0 if t is None else float(t)
                     s["dynatemp_min"] = max(0.0, temp - float(dr))
                     s["dynatemp_max"] = max(0.0, temp + float(dr))
-        lo, hi = s.get("dynatemp_min"), s.get("dynatemp_max")
+        effective = self.svc.with_defaults(s)  # a model default can supply the other bound
+        lo, hi = effective.get("dynatemp_min"), effective.get("dynatemp_max")
         if _num(lo) and _num(hi) and float(lo) > float(hi):
             raise ValueError("dynatemp_min must not exceed dynatemp_max")
         checked_sampling(s)
-        self.svc.require_more_samplers(s)
+        self.svc.require_more_samplers(effective)
         # koboldcpp's field is singular, the horde's plural; both name the same thing
         order = g("samplers_order")
         if order is None:
@@ -275,7 +287,7 @@ class RawRoutes:
         self.svc.load()
         cancel = self._client_cancel()
         inp = InputStream()
-        inp.feed(_chunks_of(lines))
+        inp.feed(_chunks_of(self, lines, sampling))
         gen = self.svc.run_stream(inp, max_new, sampling, cancel, session=self._session_id(req),
                                   live=self.live, pin_session=self._pin_session())
         try:

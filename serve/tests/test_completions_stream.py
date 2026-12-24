@@ -210,6 +210,47 @@ class StreamSession(unittest.TestCase):
         self.assertIn("not valid JSON", errors[0]["message"])
         self.assertTrue(done)
 
+    def test_a_chunk_checks_the_sessions_sampling_rules(self):
+        for own, error in [({"top_p": 1.5}, "top_p"), ({"max_new": True}, "max_new"),
+                           ({"tfs": 0.5}, "--more-samplers"), ({"dynatemp_min": 0.5}, "--more-samplers"),
+                           ({"dynatemp_min": 2}, "dynatemp_min")]:
+            with self.subTest(own=own):
+                body = ndjson({**REQUEST, "dynatemp_max": 1}, {"prompt": "A", "sampling": own})
+                status, _, rest = self.post(body)
+                self.assertEqual(status, 400)
+                self.assertIn(error, json.loads(rest)["error"]["message"])
+        self.assertEqual(self.engine.requests, [])
+
+    def test_a_chunk_can_activate_a_sampler_with_a_model_default(self):
+        self.svc.sampling_defaults = {"dynatemp_max": 1}
+        body = ndjson(REQUEST, {"prompt": "A", "sampling": {"dynatemp_min": 0.5}})
+        status, _, rest = self.post(body)
+        self.assertEqual(status, 400)
+        self.assertIn("--more-samplers", json.loads(rest)["error"]["message"])
+        self.assertEqual(self.engine.requests, [])
+
+    def test_a_bad_override_after_output_ends_the_stream(self):
+        body = ndjson(REQUEST, {"prompt": "A"}, {"prompt": "B", "sampling": {"temperature": "hot"}})
+        status, _, rest = self.post(body)
+        evs, _, done = self.events(rest)
+        self.assertEqual(status, 200)
+        self.assertIn("temperature", evs[-1]["error"]["message"])
+        self.assertTrue(done)
+        self.assertEqual(len(self.engine.requests), 1)
+
+    def test_chunk_overrides_last_one_chunk_and_leave_engine_fields_alone(self):
+        body = ndjson({**REQUEST, "temperature": 0.8, "top_p": 0.9},
+                      {"prompt": "A", "sampling": {"temperature": 0, "top_p": None, "_grammar": "bad",
+                                                   "max_new": 1}, "max_tokens": 2},
+                      {"prompt": "B", "sampling": {"stop": "wo"}})
+        status, _, rest = self.post(body)
+        self.assertEqual(status, 200)
+        # The first reply is capped at two tokens. Only the second stops at "wo".
+        self.assertEqual("".join(e["text"] for e in self.events(rest)[0] if "text" in e), "ont")
+        first, second = [s for _, s in self.engine.requests]
+        self.assertEqual((first["temperature"], first["top_p"], second["temperature"]), (0, 0.9, 0.8))
+        self.assertNotIn("_grammar", first)
+
 
 if __name__ == "__main__":
     unittest.main()
