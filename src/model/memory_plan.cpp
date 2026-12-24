@@ -62,6 +62,12 @@ void settle(MemoryPlan& p) {
     p.verdict = held >= p.experts_total && p.fits_full() ? "fits" : "ram";
 }
 
+void TierAsk::take_host(uint64_t bytes) {
+    host_available -= std::min(host_available, bytes);
+    host_physical -= std::min(host_physical, bytes);
+    if (cgroup_available != ~uint64_t{0}) cgroup_available -= std::min(cgroup_available, bytes);
+}
+
 TierFit plan_tier(const TierAsk& a) {
     TierFit f;
     for (uint64_t b : a.blob) {

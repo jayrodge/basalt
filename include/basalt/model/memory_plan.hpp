@@ -159,6 +159,9 @@ struct TierAsk {
     uint64_t host_physical = 0;   ///< the RAM alone where host_available is bounded by the commit charge, else 0
     uint64_t cgroup_available = ~uint64_t{0}, cgroup_limit = ~uint64_t{0};
     int profile_layers = 0;   ///< layers in the expert profile when it spans more than this tier
+
+    /// Deduct allocations made before the tier reads free RAM. Its capacity calculation uses host_buffers separately.
+    void take_host(uint64_t bytes);
 };
 
 /// What ExpertTier::open and plan_ext size from a TierAsk: homes per layer on each place (the main card's `main` 0 when its

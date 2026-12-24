@@ -444,9 +444,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // The tier reads live RAM after these buffers are pinned. open_tier leaves the capacity reading unchanged.
     const int rows = sz.batch_rows ? sz.batch_rows : sz.verify_rows;
     p.host.pinned += (uint64_t) rows * g.n_used * g.n_latent * sizeof(float);
-    t.host_available -= std::min(t.host_available, p.host.pinned);
-    t.host_physical -= std::min(t.host_physical, p.host.pinned);
-    if (t.cgroup_available != ~uint64_t{0}) t.cgroup_available -= std::min(t.cgroup_available, p.host.pinned);
+    t.take_host(p.host.pinned);
     t.ram_reserve = platform::ram_reserve();
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
