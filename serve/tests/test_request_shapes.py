@@ -258,6 +258,16 @@ class SamplingKeys(unittest.TestCase):
         self.assertFalse([k for k in self.keys(temperature=0) if k.startswith("temperature")])   # 0 is greedy
         self.assertEqual(self.keys(), [])
 
+    def test_zero_xtc_threshold_and_dynatemp_exponent_override_engine_defaults(self):
+        from serve.config import checked_sampling
+        active = dict(temperature=0.8, top_k=20, xtc_probability=1, dynatemp_min=0.4, dynatemp_max=0.9)
+        zeros = dict(xtc_threshold=0, dynatemp_exponent=0)
+        checked_sampling(active | zeros)
+        keys = ["temperature=0.8", "top_k=20", "xtc_p=1.0", "dyna_lo=0.4", "dyna_hi=0.9"]
+        self.assertCountEqual(self.keys(**active), keys)
+        self.assertCountEqual(self.keys(**active, **zeros), keys + ["xtc_t=0.0", "dyna_exp=0.0"])
+        self.assertEqual(self.keys(xtc_probability=0, dynatemp_min=0.4, dynatemp_max=0.4, **zeros), [])
+
     def test_relaxed_drafting(self):
         self.assertIn("relax=0.3", self.keys(temperature=1.0, relaxed_drafting=0.3))
         self.assertIn("relax=0", self.keys(temperature=1.0, relaxed_drafting=False))
