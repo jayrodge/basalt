@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import socket
 import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
@@ -162,6 +163,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         # every header, body read and write carries the deadline, so no half-open client holds a thread forever
         disable_nagle_algorithm = True                      # streamed events go at once: no waiting for a coalesced segment
 
+        interrupt_body = False                             # an unfinished streaming upload still has a reader
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
@@ -839,6 +841,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.watch_done.set()
             if self.live is not None:
                 router.live.close(self.live)
+            if self.interrupt_body:
+                # The error response is out. Wake the input pump before finish() closes its buffered reader.
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass  # the client already left
 
     return Handler
 

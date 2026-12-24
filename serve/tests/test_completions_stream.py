@@ -52,7 +52,7 @@ class StreamSession(unittest.TestCase):
                     comments.append(line[1:].strip())
         return evs, comments, done
 
-    def post(self, body: bytes, chunked=True, headers=None, *, parts=(), pauses=()):
+    def post(self, body: bytes, chunked=True, headers=None, *, parts=(), pauses=(), end_body=True):
         """The request over a raw socket (urllib cannot frame a chunked body): `body`, or `parts` sent in
         steps with `pauses`' seconds between them. Reads the answer until the server closes it, and returns
         (status, headers, the body after the headers)."""
@@ -73,8 +73,10 @@ class StreamSession(unittest.TestCase):
                         sock.sendall(hex(len(piece))[2:].encode() + b"\r\n" + piece + b"\r\n")
                 else:
                     sock.sendall(piece)
-            if chunked:
+            if chunked and end_body:
                 sock.sendall(b"0\r\n\r\n")
+            if not end_body:
+                sock.settimeout(3)  # the server must close its answer without waiting for the body's end
             data = b""
             while True:
                 piece = sock.recv(65536)
@@ -183,6 +185,22 @@ class StreamSession(unittest.TestCase):
     def test_a_bad_request_line_is_a_400(self):
         self.assertEqual(self.post(b"not json\n")[0], 400)
         self.assertEqual(self.post(b"")[0], 400)
+
+    def test_a_refusal_closes_the_answer_while_input_is_still_open(self):
+        body = ndjson({**REQUEST, "stop": "ne"}, {"prompt_tokens": [65]})
+        status, _, rest = self.post(body, end_body=False)
+        self.assertEqual(status, 400)
+        self.assertIn("string stops", json.loads(rest)["error"]["message"])
+        self.assertEqual(self.engine.requests, [])
+
+    def test_a_session_error_closes_the_stream_while_input_is_still_open(self):
+        body = ndjson(REQUEST, {"prompt": "A"}, {"prompt_tokens": [66]})
+        status, _, rest = self.post(body, end_body=False)
+        self.assertEqual(status, 200)
+        events, _, done = self.events(rest)
+        self.assertEqual("".join(e["text"] for e in events if "text" in e), "one")
+        self.assertIn("not both", events[-1]["error"]["message"])
+        self.assertTrue(done)
 
     def test_an_empty_session_is_a_400(self):
         self.assertEqual(self.post(ndjson(REQUEST))[0], 400)

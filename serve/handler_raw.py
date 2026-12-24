@@ -284,7 +284,9 @@ class RawRoutes:
             else:
                 self._json(200, self._session_answer(gen))
         finally:
-            inp.cancel()                                  # the pump stops at its next push: the session is over
+            # Cancellation stops the next push, but the pump may be blocked reading the next line.
+            self.interrupt_body = not inp.closed and not inp.cancelled
+            inp.cancel()
 
     def _stream_session(self, gen, cancel):
         """The session as SSE: {"chunk": i, "text": ...} per piece, {"chunk": i, "done": ...} at each chunk's
