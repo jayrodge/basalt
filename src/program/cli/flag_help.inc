@@ -300,7 +300,7 @@
 "  --resident-budget-gib N  the resident mode with at most N GiB of experts in RAM (hottest first;\n"
 "                       auto when not set: what fits);\n"
 "                       the page-locked copy can be smaller to leave the RAM floor free.\n"
-"  --pinnable-ram-gib N Qwen4 and Flash-Next: pin up to N GiB of the resident expert arena,\n"
+"  --pinnable-ram-gib N pin up to N GiB of the resident expert arena,\n"
 "                       including swap slots. The rest stays pageable. 0 disables pinning for this arena.\n"
 "                       Does not enable resident mode or limit staging or KV memory.\n"
 "  --image FILE         a picture for the one-shot prompt: its embedding block goes before the prompt\n"
