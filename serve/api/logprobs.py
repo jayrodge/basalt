@@ -5,6 +5,8 @@ line). The process layer hands the pick on as a `Token` carrying the parsed line
 in OpenAI's shape, with the token's text and bytes from the tokenizer."""
 from __future__ import annotations
 
+from collections import deque
+
 # the engine-side key of a request: the handler stores the checked count of alternatives there
 REQUEST_KEY = "_logprobs"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
@@ -90,6 +92,31 @@ class Channels:
 
     def __init__(self, thinking: bool):
         self.thinking, self.pending, self.frame, self.calls, self.answered, self.last = thinking, [], [], 0, False, None
+        self.stop_entries = deque()
+        self.shown = b""
+
+    def visible(self, items: list[tuple], evs) -> list[tuple]:
+        """A possible stop prefix waits apart from the parser's pending tokens, so a following call
+        cannot take its entries. Release only whole tokens: a stop inside a token has no separate
+        logprob for the visible fragment. Match bytes because a character can span multiple tokens."""
+        out = []
+        for item in items:
+            if item[0] == "content":
+                self.stop_entries.append(item)
+            else:
+                out.append(item)
+        shown = self.shown + b"".join(ev.text.encode() for ev in evs if ev.kind == "content" and ev.text)
+        at = 0
+        while self.stop_entries and at < len(shown):
+            raw = bytes(self.stop_entries[0][1]["bytes"])
+            if not shown.startswith(raw, at):
+                if not raw.startswith(shown[at:]):      # e.g. invalid UTF-8 rendered as a replacement character
+                    self.stop_entries.clear()
+                break
+            at += len(raw)
+            out.append(self.stop_entries.popleft())
+        self.shown = shown[at:] if self.stop_entries else b""
+        return out
 
     def _drop_tag(self, entry: dict | None) -> None:
         """Drop held pieces of a split closing tag from pending; keep any earlier real text (e.g. whitespace)."""

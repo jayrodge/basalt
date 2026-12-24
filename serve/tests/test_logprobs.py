@@ -519,6 +519,83 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post({})["choices"][0]["message"]["content"], "ok, done.")   # the engine serves on
 
 
+class StopLogprobs(unittest.TestCase):
+    def _reply(self, pieces, stops, stream=False, anthropic=False, thinking=False, tools=None):
+        from pathlib import Path
+        from serve.frontend import ChatTemplate
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+
+        class Tok(ByteTokenizer):
+            def token_bytes(self, tid):
+                return pieces[tid - 1000] if tid >= 1000 else self.decode([tid]).encode()
+
+        class Engine:
+            max_context = 4096
+
+            def generate(self, ids, max_new, sampling, cancel, session=None):
+                for i in range(max_new):
+                    t = logprobs.Token(1000 + i)
+                    t.lp = (-0.25, [(int(t), -0.25)])
+                    yield t
+
+        tok = Tok()
+        svc = Service(Engine(), tok, ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja"))
+        req = {"stream": stream, logprobs.REQUEST_KEY: 1, "stop_sequences" if anthropic else "stop": stops}
+        args = svc, req, tok.encode("hi"), thinking, tools, len(pieces), threading.Event()
+        if anthropic:
+            events = list(anthropic_events(*args))
+            msg = anthropic_collect(iter(events))
+            text = "".join(b["text"] for b in msg["content"] if b["type"] == "text")
+            return text, msg["logprobs"]
+        chunks = list(openai_chunks(*args))
+        choice = openai_collect(iter(chunks))["choices"][0]
+        return choice["message"]["content"], choice["logprobs"]
+
+    def test_stop_prefix_is_not_sent_with_released_text(self):
+        # The match may release text on the same token, or after several overlapping prefixes.
+        for pieces, stops in (([b"a", b"b", b"c"], ["abcX", "bc"]), ([b"a"] * 4 + [b"b"], ["aaab"])):
+            for stream in (False, True):
+                for anthropic in (False, True):
+                    with self.subTest(stops=stops, stream=stream, anthropic=anthropic):
+                        text, logs = self._reply(pieces, stops, stream, anthropic)
+                        self.assertEqual(text, "a")
+                        self.assertEqual([e["token"] for e in logs["content"]], ["a"])
+
+    def test_stop_across_utf8_bytes_and_inside_one_token(self):
+        text, logs = self._reply([b"\xc3", b"\xa9", b"\xc3", b"\xa9", b"!"], ["é!"])
+        self.assertEqual(text, "é")
+        self.assertEqual([e["bytes"] for e in logs["content"]], [[195], [169]])
+        text, logs = self._reply([b"Hi", b" x\xc3", b"\xa9!"], ["é"])
+        self.assertEqual(text, "Hi x")
+        self.assertEqual([e["token"] for e in logs["content"]], ["Hi"])
+        # A replacement character is three UTF-8 bytes but cannot authorize three bytes from the pick.
+        text, logs = self._reply([b"Hi", b"\xff!"], ["!"])
+        self.assertEqual(text, "Hi\ufffd")
+        self.assertEqual([e["token"] for e in logs["content"]], ["Hi"])
+        # No probability for a fragment of a token, and no suffix hidden by the stop.
+        for pieces in ([b"Hi", b" thereENDmore"], [b"Hi", b" thereEN", b"Dmore"]):
+            text, logs = self._reply(pieces, ["END"], stream=True)
+            self.assertEqual(text, "Hi there")
+            self.assertEqual([e["token"] for e in logs["content"]], ["Hi"])
+
+    def test_partial_stop_released_on_mismatch_or_cap(self):
+        for pieces in ([b"Hi", b" thereEN", b"x"], [b"Hi", b" thereEN"]):
+            text, logs = self._reply(pieces, ["END"])
+            self.assertEqual(text, b"".join(pieces).decode())
+            self.assertEqual([bytes(e["bytes"]) for e in logs["content"]], pieces)
+
+    def test_held_text_before_a_call_keeps_its_channel(self):
+        call = b"<tool_call>\n<function=ping>\n</function>\n</tool_call>"
+        pieces = [b"END", b"</think>", b"\n\n", b"E", b"\n", call]
+        tools = [{"name": "ping", "parameters": {"type": "object", "properties": {}}}]
+        text, logs = self._reply(pieces, ["E\nEND"], thinking=True, tools=tools)
+        self.assertEqual(text, "E")
+        self.assertEqual([e["token"] for e in logs["reasoning_content"]], ["END"])
+        self.assertEqual([e["token"] for e in logs["content"]], ["E"])
+        self.assertEqual([e["token"] for e in logs["tool_calls"][0]["content"]], ["\n", call.decode()])
+
+
 class ToolMarkupHoldLogprobs(unittest.TestCase):
     """ToolMarkupHold defers parser.finish() and hold.release() until lp_channels.finish() runs, and clears dropped
     dead-markup logprobs on retry."""

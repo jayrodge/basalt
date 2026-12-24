@@ -124,6 +124,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     out.append(Event("content", held))
                 out.append(ev)
             return hold.push(out)
+
+        def token_logs(entry, state0, parsed, evs, held):
+            # Classify before the stop matcher buffers content or releases it ahead of a tool call.
+            source = parsed if stops is not None and not hold.held else evs
+            items = lp_channels.token(entry, state0, parser.state, source, held_chars=held)
+            return lp_channels.visible(items, evs) if stops is not None else items
+
         has_grammar = isinstance((sampling or {}).get(GRAMMAR_KEY), dict)
         one_call = self.dialect.forced_call_ends_reply and bool(force) and force.rstrip().endswith(">")     # a named choice: the reply is that one call
         opening = []                                    # without thinking the prompt ends with the forced opening:
@@ -341,7 +348,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
                                 state0 = parser.state
-                                evs = cut(parser.feed(piece))
+                                parsed = parser.feed(piece)
+                                evs = cut(parsed)
                                 if retry_call and call_start is None and parser.state == "call":
                                     call_start = len(raw_ids) - 1
                                 # A buffered parser can reject a call at the next opener, before EOS. Hold
@@ -364,7 +372,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # belongs to that next call even if this one fell back to text.
                                     if retry_call and evs and state0 == parser.state == "call" and lp is not None:
                                         held += len(lp["token"])
-                                    for item in lp_channels.token(lp, state0, parser.state, evs, held_chars=held):
+                                    for item in token_logs(lp, state0, parsed, evs, held):
                                         if defer:
                                             rejected.append(("logprobs", item))
                                         else:
@@ -622,11 +630,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             raw_ids.append(t)
                             thinking_n += parser.state == "reasoning"
                             state0 = parser.state
-                            evs = cut(parser.feed(detok.push(t)))
+                            parsed = parser.feed(detok.push(t))
+                            evs = cut(parsed)
                             if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
                                 answered = True
                             if lp_channels is not None:       # written by the server: no entry of its own
-                                for item in lp_channels.token(None, state0, parser.state, evs, held_chars=len(hold.text)):
+                                for item in token_logs(None, state0, parsed, evs, len(hold.text)):
                                     yield "logprobs", item
                             self._note(n, evs, st, rate)
                             for ev in evs:
@@ -691,14 +700,21 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         if stops is not None and stops.hit is not None and finish == "length":
             finish = "stop"
         if lp_channels is not None:
-            if stops is not None and stops.hit is not None:
-                lp_channels.pending.clear()             # the stop string's tokens: not in the answer
-            for item in lp_channels.finish(last_evs, dropped_call=in_call):
+            if stops is not None and stops.hit is not None and not last_evs:
+                lp_channels.pending.clear()
+            items = lp_channels.finish(last_evs, dropped_call=in_call)
+            if stops is not None:
+                items = lp_channels.visible(items, last_evs)
+            for item in items:
                 yield "logprobs", item
         for ev in last_evs:
             yield "event", ev
         if stops is not None and stops.hit is None and stops.held:
-            yield "event", Event("content", stops.flush())     # the held tail was not a stop string
+            tail_ev = Event("content", stops.flush())           # the held tail was not a stop string
+            if lp_channels is not None:
+                for item in lp_channels.visible([], [tail_ev]):
+                    yield "logprobs", item
+            yield "event", tail_ev
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
