@@ -92,7 +92,16 @@ int main() {
         const bool ok_res = !ImageEncoder::can_pin_all(g, tight_res, 4 * kGiB) &&
                             ImageEncoder::staged_bytes(g, tight_res, 4 * kGiB) == ring;
 
-        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res;
+        // Pinning the embedding before staging can switch the plan to the ring at either limit.
+        auto boundary = ample;
+        boundary.host_pinnable = full + 5 * kGiB;
+        const bool ok_host = ImageEncoder::staged_bytes(g, boundary, 0, kGiB) == full &&
+                             ImageEncoder::staged_bytes(g, boundary, 0, kGiB + 1) == ring;
+        boundary = ample;
+        boundary.cgroup_available = full + 5 * kGiB;
+        const bool ok_group = ImageEncoder::staged_bytes(g, boundary, 0, kGiB) == full &&
+                              ImageEncoder::staged_bytes(g, boundary, 0, kGiB + 1) == ring;
+        const bool ok_pin = full > ring && ok_ample && ok_leaf && ok_res && ok_host && ok_group;
         std::printf("%s pin budget: full=%.2f MiB ring=%.2f MiB ample=%d tight_leaf=%d tight_res=%d\n",
                     ok_pin ? "ok" : "FAIL", full / 1048576.0, ring / 1048576.0, ok_ample, ok_leaf, ok_res);
         fail += !ok_pin;

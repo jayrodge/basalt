@@ -64,6 +64,35 @@ def qwen_kv_bytes(basalt, model, env, resident, slots=1):
     return sum(c["kv"]["bytes"] for c in p["memory"]["cards"])
 
 
+def mistral5_pins(basalt, model, env):
+    # The loader pins the token embedding and one FP32 latent per routed expert and row before opening the tier.
+    off, size = next((off, size) for name, off, size in sections(model) if name == "meta")
+    with open(model, "rb") as f:
+        f.seek(off)
+        meta = json.loads(f.read(size))
+    kv = meta["gguf_kv"]
+    row = 4 * kv["mistral5.expert_used_count"] * kv["mistral5.expert_latent_length"]
+    embedding = meta["tensors"]["token_embd"]["bytes"]
+    cases = [(0, 1, "none", 16, 0), (0, 32, "none", 32, 0)]
+    if kv.get("mistral5.nextn_predict_layers", 0):
+        if kv.get("mistral5.nextn_depth", 0) >= 3:
+            cases.append((4, 1, "none", 32, 0))  # the widest solo verify window
+        vocab = model + ".ids"
+        with open(vocab, "w") as f:
+            f.writelines(f"{i}\n" for i in range(16))
+        # A short vocabulary also pins the drafter's 512 context IDs.
+        cases.append((2, 1, vocab, 16, 512 * 4))
+    for spec, slots, vocab, rows, ids in cases:
+        p, _ = plan(basalt, model, env, "--gpu", "0", "--kv", "fp8", "--max-context", "1024",
+                    "--spec", str(spec), "--max-running", str(slots), "--draft-vocab", vocab)
+        if p["memory"] is None:
+            raise SystemExit(f"FAIL {model}: spec {spec}, slots {slots}: {p['memory_reason']}")
+        expected = embedding + rows * row + ids
+        actual = p["memory"]["host"]["pinned"]
+        if actual != expected:
+            raise SystemExit(f"FAIL {model}: spec {spec}, slots {slots}: pinned {actual} bytes, expected {expected}")
+
+
 def main():
     if len(sys.argv) < 4:
         print("no pack given", file=sys.stderr)
@@ -106,6 +135,8 @@ def main():
                 failed += 1
             else:
                 print(f"ok {pack}: {m['verdict']}, weights {[c['weights'] for c in m['cards']]}")
+                if sparse["arch"] == "mistral5":
+                    mistral5_pins(basalt, copy, env)
                 if sparse["arch"] == "qwen4exp":
                     args = ("--gpu", "0", "--kv", "k8v4", "--spec", "0", "--max-context", "262144", "--kv-resident")
                     unstreamed, _ = plan(basalt, copy, env, *args, "0")

@@ -608,6 +608,32 @@ int main() {
         f = plan_tier(t);
         CHECK(f.main == 38 && f.ram == 26 && f.file == 0);
         CHECK(f.base == 38 && f.start == 38 + (4096 - 38 * 40 - 1024 - 512) / 40);
+        // A buffer allocated before the tier opens can tip its live host or cgroup reading below 64 places.
+        TierAsk live = t;
+        live.host_total = 10400 * kMiB;
+        live.host_available = 8832 * kMiB;
+        live.host_physical = 9000 * kMiB;
+        CHECK(plan_tier(live).main == 0);
+        live.take_host(40 * kMiB);
+        CHECK(plan_tier(live).main == 38 && live.host_physical == 8960 * kMiB);
+        CHECK(live.cgroup_available == ~uint64_t{0});
+        live.host_available = 9000 * kMiB;
+        CHECK(plan_tier(live).main == 0);   // total capacity still holds the experts and homes
+        live.cgroup_available = 6784 * kMiB;
+        CHECK(plan_tier(live).main == 0);
+        live.take_host(40 * kMiB);
+        CHECK(plan_tier(live).main == 38);
+        live.take_host(10000 * kMiB);
+        CHECK(live.host_available == 0 && live.host_physical == 0 && live.cgroup_available == 0);
+        // A tier covering part of its profile shares the capacity but sees all live RAM.
+        TierAsk profile = t;
+        profile.host_total = 10400 * kMiB;   // 102 places after the spare, just enough for 64 experts and 38 homes
+        profile.host_available = 9000 * kMiB;
+        CHECK(plan_tier(profile).main == 0);
+        profile.profile_layers = 11;
+        CHECK(plan_tier(profile).main == 38);
+        profile.host_total = 11440 * kMiB;   // capacity now suffices, and the tier still sees all the live RAM
+        CHECK(plan_tier(profile).main == 0);
         t.host_available = 4096 * kMiB + 400 * kMiB;   // RAM for a few places past the reserve: the rest in the file
         f = plan_tier(t);
         CHECK(f.main == 38 && f.ram + f.file == 26 && f.file > 0);

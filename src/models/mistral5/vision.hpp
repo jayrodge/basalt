@@ -75,17 +75,18 @@ public:
         return globals + buffers;
     }
     /// Whether host memory (including leaf/cgroup cap and `ram_reserve` via `platform::ram_usable`) allows pinning all layers.
-    static bool can_pin_all(const Geometry& g, const platform::HostMemory& hm, uint64_t ram_reserve) {
+    static bool can_pin_all(const Geometry& g, const platform::HostMemory& hm, uint64_t ram_reserve, uint64_t prior_pins = 0) {
         if (g.v_layers <= 2) return false;
         const uint64_t full = staged_bytes_full(g);
         constexpr uint64_t kPinHeadroom = 4ull << 30;
         const uint64_t usable = platform::ram_usable(hm, ram_reserve, /*page_locked=*/true);
-        return usable >= full + kPinHeadroom;
+        // A dry run sees the room before the embedding and draft buffers are pinned.
+        return usable >= prior_pins && usable - prior_pins >= full + kPinHeadroom;
     }
     /// The page-locked bytes `stage` plans for this geometry and host memory state.
     static uint64_t staged_bytes(const Geometry& g);
-    static uint64_t staged_bytes(const Geometry& g, const platform::HostMemory& hm, uint64_t ram_reserve) {
-        return can_pin_all(g, hm, ram_reserve) ? staged_bytes_full(g) : staged_bytes_ring(g);
+    static uint64_t staged_bytes(const Geometry& g, const platform::HostMemory& hm, uint64_t ram_reserve, uint64_t prior_pins = 0) {
+        return can_pin_all(g, hm, ram_reserve, prior_pins) ? staged_bytes_full(g) : staged_bytes_ring(g);
     }
     /// The device bytes an encode of the largest picture takes.
     uint64_t region_bytes() const;

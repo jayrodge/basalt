@@ -149,12 +149,7 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     } else {
         t.host_available = ask.host_available;
     }
-    if (p.host.ple_mode == "direct") {
-        // The row cache still has to be allocated within each live limit.
-        t.host_available -= std::min(t.host_available, p.host.ple);
-        t.host_physical -= std::min(t.host_physical, p.host.ple);
-        if (t.cgroup_available != ~uint64_t{0}) t.cgroup_available -= std::min(t.cgroup_available, p.host.ple);
-    }
+    if (p.host.ple_mode == "direct") t.take_host(p.host.ple);   // the row cache still has to be allocated
     const uint64_t phys = platform::total_physical_memory();
     t.host_total = hm.capacity(phys).shared_room(true);
     t.host_buffers = p.host.ple;
