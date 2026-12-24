@@ -336,7 +336,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     };
     int ram_slots = ram_in();
     // what the machine can give the tier whatever else runs: its RAM (or the container's) less the engine's own buffers.
-    // The home-versus-copies choice reads this alone, so the cache state at start never moves it.
+    // Copies-only also needs enough RAM free now for the entire tier.
     const uint64_t phys = platform::total_physical_memory();
     const platform::HostMemory total_hm = hm.capacity(phys);
     // In --gpu-mode split each card's tier holds only n_layers_ of s_.profile_layers MoE layers, so one_each_ram is
@@ -718,6 +718,15 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
                  "(%.0f MiB free as the tier opened)",
                  n_expert_, homes_.main, homes_.peer, homes_.ram, homes_.file, (long long) (per_layer_ + ext_per_layer_ - homes_.main),
                  (double) free_b / 1048576.0);
+    if (!any_per_expert && !split_stage() && peers_.empty() && cap_per_layer_ < 0 &&
+        copies >= s_.top_k && copies > homes_.main) {
+        const uint64_t room = core::ram_tier_room(usable, plan_extra + tier_extra, true);
+        const uint64_t gap = core::policy::copies_only_ram_gap(homes_, ram_cap, room, one_each_ram);
+        if (gap)
+            basalt::log::info(s_.area.c_str(), "keeping %d GPU homes per layer because a copies-only tier needs %llu MiB "
+                              "more RAM after reserves and pin overhead", homes_.main,
+                              (unsigned long long) (1 + ((gap - 1) >> 20)));
+    }
     program::warn_spill(spill(), peers_.empty() ? ", or --gpu 0,1 --gpu-mode peer" : "");
     basalt::log::info(s_.area.c_str(), "VRAM expert tier %.2f GiB, %lld of %d experts per layer (%.0f%%); CPU pool %d workers",
                  cache_.gib(), (long long) per_layer_, n_expert_, 100.0 * (double) per_layer_ / n_expert_, pool_->workers());

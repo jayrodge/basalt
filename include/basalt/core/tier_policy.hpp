@@ -70,11 +70,9 @@ struct Homes {
 /// machine has for the tier whatever else is running (its total RAM less the engine's own buffers and the floor, not
 /// limited to one layer's experts), or -1 when the tier's size was given and `ram_slots` is all there is.
 /// The main card keeps its homes unless copies-only fits twice over: `ram_cap` takes what the second card does not and as
-/// many places again as the main card would have homed (copies-only decodes slower than homes, so it is picked only where
-/// RAM leaves no doubt), and `ram_slots` takes everything the tier would then hold (`left`). `ram_cap` alone cannot decide
-/// it: it counts the whole machine, so on a desktop whose other programs hold RAM it says roomy while the RAM free now
-/// is short, and the missing places would go to the SSD where homes, which leave their experts off the RAM tier, keep
-/// every expert in RAM. The page cache never moves the choice: the free RAM read counts clean cache as free.
+/// many places again as the main card would have homed, and `ram_slots` takes everything the tier would then hold
+/// (`left`). Other programs can occupy enough RAM that copies-only would spill to the SSD while homes keep every
+/// expert in memory. The free RAM reading counts clean file cache as free.
 /// What RAM cannot take stays in the file, so a shortfall of N places puts N experts there.
 inline Homes plan_homes(int n_expert, int main_slots, int peer_slots, int ram_slots, int ram_cap) {
     Homes h;
@@ -87,6 +85,15 @@ inline Homes plan_homes(int n_expert, int main_slots, int peer_slots, int ram_sl
     h.ram = ram_slots < rest ? ram_slots : rest;
     h.file = rest - h.ram;
     return h;
+}
+
+/// For a single card with fixed-size experts, how many more usable tier bytes would have allowed copies-only?
+/// Report a gap only when live RAM alone kept homes on the card. Every layer needs its swap spare too.
+inline uint64_t copies_only_ram_gap(const Homes& h, int ram_cap, uint64_t room, uint64_t one_each_ram) {
+    const int experts = h.main + h.ram;
+    if (h.main == 0 || h.peer || h.file || ram_cap < experts + h.main) return 0;
+    const uint64_t need = ((uint64_t) experts + 1) * one_each_ram;
+    return need > room ? need - room : 0;
 }
 
 /// Host RAM room a tier covering `n_layers` of the model's `total_layers` MoE layers counts toward `plan_homes`'s

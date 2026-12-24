@@ -109,6 +109,21 @@ int main() {
         CHECK(h.main == 22 && h.ram == 316 && h.file == 0);
     }
 
+    // A 20-home tier can be just one byte short of a copies-only layout. Include the swap spare.
+    {
+        constexpr uint64_t slot = 92ull << 20;
+        constexpr uint64_t full = 513 * slot;
+        const Homes h = plan_homes(512, 20, 0, 511, 532);
+        CHECK(h.main == 20 && h.ram == 492 && h.file == 0);
+        CHECK(copies_only_ram_gap(h, 532, full - 1, slot) == 1);
+        CHECK(copies_only_ram_gap(h, 532, full, slot) == 0);
+        CHECK(copies_only_ram_gap(h, 531, full - 1, slot) == 0);   // machine capacity also binds
+        CHECK(copies_only_ram_gap(h, -1, full - 1, slot) == 0);    // explicit RAM budget
+        CHECK(copies_only_ram_gap(plan_homes(512, 20, 0, 491, 532), 532, full - 21 * slot, slot) == 0);
+        CHECK(copies_only_ram_gap(plan_homes(512, 20, 1, 510, 532), 532, full - 2 * slot, slot) == 0);
+        CHECK(copies_only_ram_gap(plan_homes(512, 20, 0, 512, 532), 532, full, slot) == 0);
+    }
+
     if (g_fail) return 1;
     std::printf("tier_homes_test: ok\n");
     return 0;
