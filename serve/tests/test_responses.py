@@ -840,6 +840,30 @@ class InterruptedToolCall(Server):
 
 
 class AssemblerStreaming(unittest.TestCase):
+    def test_a_call_abandoned_before_another_item_stays_incomplete(self):
+        from serve.api.responses import Assembler, collect
+        from serve.models.hy4flash import Hy4Flash
+
+        dialect = Hy4Flash()
+        t = dialect.tags
+        # The parser closes the JSON of a broken key but never confirms the call.
+        broken = t.calls + t.call + "read" + t.key + "path" + t.call_end
+        sibling = t.call + "ping" + t.call_end + t.calls_end
+        for tail, finish in ((sibling, "stop"), (t.calls_end + "After", "stop"), (sibling, "length")):
+            with self.subTest(tail=tail, finish=finish):
+                parser = dialect.parser(False, [{"name": "read"}, {"name": "ping"}])
+                asm = Assembler({}, "hy", 4, {}, False)
+                events = asm.start()
+                for ev in parser.feed(broken + tail) + parser.finish():
+                    events += asm.feed(ev)
+                events += asm.finish({"finish": finish})
+                items = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+                self.assertEqual([i["status"] for i in items], ["incomplete", "completed"])
+                self.assertEqual(events[-1]["type"], "response.incomplete")
+                result = collect(events)
+                self.assertEqual(result["output"], items)
+                self.assertEqual(result["incomplete_details"], {"reason": "max_output_tokens"} if finish == "length" else None)
+
     def test_in_progress_and_failed_flush_buffered_deltas(self):
         from serve.api.responses import Assembler
         from serve.frontend import Event, ToolCall
