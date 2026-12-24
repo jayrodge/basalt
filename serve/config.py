@@ -495,15 +495,26 @@ COUNT_LIMITS = {"i32": (1 << 31) - 1, "mib": ((1 << 63) - 1) // (1024 * 1024)}
 
 
 def check_engine_values(group: list[str], where: str) -> None:
-    """ValueError for an engine flag whose whole-number word the engine would refuse, worded as the engine words it;
+    """ValueError for an engine flag whose numeric word the engine would refuse, worded as the engine words it;
     `group` is one [flag, value, ...] from engine_groups. A value below an int flag's minimum is accepted: the engine
     raises it to that minimum."""
     entry = ENGINE_FLAGS.get(group[0][2:]) if group and group[0].startswith("--") else None
     facts = flag_table.facts(entry) if entry else {}
     kind = facts.get("type")
-    if kind not in ("int", "i64", "count") or len(group) != 2:
+    if kind not in ("int", "i64", "count", "f64") or len(group) != 2:
         return
     flag, text = group
+    if kind == "f64":
+        # read_number uses strtod and checks the end of the word. Python also accepts underscores,
+        # non-ASCII digits and trailing space, and needs a separate reader for hexadecimal floats.
+        if text.isascii() and "_" not in text and text == text.rstrip():
+            parse = float.fromhex if re.match(r"\s*[+-]?0[xX]", text) else float
+            try:
+                if math.isfinite(parse(text)):
+                    return
+            except (ValueError, OverflowError):
+                pass
+        raise ValueError(f"{where}: {flag} needs a finite number")
     if re.fullmatch(r"-?[0-9]+", text) is None:
         ok = False
     else:

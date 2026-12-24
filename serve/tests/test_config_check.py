@@ -82,6 +82,20 @@ class ConfigCheck(unittest.TestCase):
         self.assertEqual(self.check({"version": 2, "engine": {"ram-reserve-mib": 0, "conversation-cache-slots": 4},
                                      "models": [{"model": "m"}]}), [])
 
+    def test_engine_reals_must_be_finite_in_the_file_and_each_entry(self):
+        errors = self.check('{"version":2,"engine":{"rope-scale":"NaN"},'
+                            '"models":[{"model":"a"},{"model":"b","adapt-decay":1e999}]}')
+        self.assertEqual([(e["path"], e["message"]) for e in errors],
+                         [("engine", "--rope-scale needs a finite number"),
+                          ("models[1]", "--adapt-decay needs a finite number")])
+
+    def test_engine_reals_take_the_whole_word_as_the_native_reader_does(self):
+        for value in ("1_000", "１２", "2 ", "1.5x", "-inf", "0x1p1024"):
+            errors = self.check({"version": 2, "engine": {"rope-scale": value}, "models": [{"model": "m"}]})
+            self.assertEqual(errors, [{"path": "engine", "message": "--rope-scale needs a finite number"}], value)
+        for value in (0, 1.25, "-.5", " +1e-3", "0x1.8p+1"):
+            self.assertEqual(self.check({"version": 2, "models": [{"model": "m", "rope-scale": value}]}), [], value)
+
     def test_a_file_that_cannot_be_read(self):
         self.assertEqual(self.check("{")[0]["path"], None)
         self.assertIn("not valid JSON", self.check("{")[0]["message"])
