@@ -463,6 +463,21 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     return true;
 }
 
+// The start raises the kernel stack limit before the model allocates its weights. Estimate the additional
+// backing for the card's resident threads without changing the dry run's CUDA context.
+static uint64_t stack_growth(int device, size_t requested) {
+    if (!requested) return 0;
+    size_t current = 0;
+    int sms = 0, threads = 0;
+    if (cudaDeviceGetLimit(&current, cudaLimitStackSize) != cudaSuccess ||
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&threads, cudaDevAttrMaxThreadsPerMultiProcessor, device) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return 0;
+    }
+    return requested > current ? (uint64_t) (requested - current) * sms * threads : 0;
+}
+
 std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& adapter) {
     basalt::core::ModelFile file;
     std::string err;
@@ -488,6 +503,7 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
         }
         r.free = free_b;
         r.total = total_b;
+        r.stack = stack_growth(c.device, adapter.kernel_stack_limit_bytes());
         basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index));
         ask.cards.push_back(r);
     }

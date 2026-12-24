@@ -32,6 +32,7 @@ struct CardRoom {
     uint64_t free = 0;       ///< cudaMemGetInfo once a context exists on it, with `reclaimed`
     uint64_t total = 0;
     uint64_t reclaimed = 0;  ///< of `free`: what processes the start replaces hold now (--plan-reclaim-mib)
+    uint64_t stack = 0;      ///< estimated growth of the CUDA thread stacks before model loading
 };
 
 /// `bytes` more of the card counted free, up to its total.

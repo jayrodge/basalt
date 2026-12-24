@@ -315,6 +315,28 @@ int main() {
         // more fit too (81920 tokens); fp8 halves the KV
         CHECK(has(j, "\"largest_context\":{\"fp16\":{\"starts\":114688,\"fits\":81920},\"fp8\":{\"starts\":229376,\"fits\":163840}}"));
     }
+    // Growth of the per-thread CUDA stack uses room before the cache is sized, including in the context search.
+    {
+        MemoryAsk a = ask("fp16", 81920);
+        a.cards[0].free -= 128 * kMiB;
+        reclaim(a.cards[0], 256 * kMiB);
+        a.cards[0].stack = 128 * kMiB;
+        const std::string j = memory_json(planner, a);
+        CHECK(has(j, "\"verdict\":\"ram\""));
+        CHECK(has(j, "\"free\":17179869184,\"total\":17179869184,\"reclaimed\":134217728,"));
+        CHECK(has(j, "\"runtime\":134217728,"));
+        CHECK(has(j, "\"experts\":{\"count\":60,"));
+        CHECK(has(j, "\"largest_context\":{\"fp16\":{\"starts\":112640,\"fits\":79872},\"fp8\":{\"starts\":225280,\"fits\":159744}}"));
+    }
+    // A stack larger than the free reading leaves no room without wrapping the byte count.
+    {
+        MemoryAsk a = ask("fp16", 32768);
+        a.cards[0].free = 64 * kMiB;
+        a.cards[0].stack = 128 * kMiB;
+        const std::string j = memory_json(planner, a);
+        CHECK(has(j, "\"verdict\":\"no\""));
+        CHECK(has(j, "\"free\":67108864,"));
+    }
     // a context whose KV leaves room for some experts only: it starts with the rest in RAM
     {
         const std::string j = memory_json(planner, ask("fp16", 98304));

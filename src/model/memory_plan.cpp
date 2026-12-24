@@ -295,10 +295,18 @@ PeerPlacement plan_peers(const GpuCards& c, const std::vector<CardRoom>& rooms, 
 std::string memory_null_json(const std::string& reason) { return "null,\"memory_reason\":" + quote(reason); }
 
 std::string memory_json(const ModelAdapter& adapter, MemoryAsk ask) {
+    // Every trial sizes the model after the stacks grow. Report the original free reading and charge
+    // that growth to the runtime once, alongside the other allocations in the selected plan.
+    for (CardRoom& c : ask.cards) {
+        c.stack = std::min(c.free, c.stack);
+        c.free -= c.stack;
+    }
     MemoryPlan plan;
     adapter.plan_memory(ask, plan);
     if (!plan.reason.empty()) return memory_null_json(plan.reason);
     for (size_t i = 0; i < plan.cards.size() && i < ask.cards.size(); ++i) {
+        plan.cards[i].free += ask.cards[i].stack;
+        plan.cards[i].runtime += ask.cards[i].stack;
         plan.cards[i].visible = ask.cards[i].visible;
         plan.cards[i].reclaimed = ask.cards[i].reclaimed;
     }
