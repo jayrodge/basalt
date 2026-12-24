@@ -154,10 +154,9 @@ int main() {
         core::ExpertTier::Reserve reserve;
         bool ok = tier.open(reserve, h_rows, plan, err);
         if (ok) {
-            core::Loader loader;
-            ok = loader.run(plan, err);
-            if (ok) CHECK(tier.host_blob(0, kSlots) && !tier.pinned_blob(0, kSlots));  // attach records CUDA pinning
-            if (ok) ok = tier.attach(err);
+            // The loader can register each layer as soon as its reads finish.
+            CHECK(tier.host_blob(0, kSlots) && !tier.pinned_blob(0, kSlots));
+            ok = load_tier(tier, plan, err);
         }
         if (!ok) std::fprintf(stderr, "k=%d: %s\n", k, err.c_str());
         CHECK(ok);
