@@ -529,6 +529,47 @@ int main() {
         CHECK(held_plan == held_start);
         CHECK(held_pre > held_start);
     }
+    // A dense adapter goes to every prompt stage, including the second peer. Only the first has the split buffers.
+    {
+        using namespace basalt::models::qwen4exp::engine_local;
+        basalt::models::qwen4exp::Options o;
+        std::vector<CardRoom> rooms;
+        o.gpus = gpu_cards(basalt::program::GpuMode::Peer, {32, 10, 10}, rooms);
+        for (auto& card : o.gpus.cards) {
+            card.info.cc_major = basalt::core::kCudaCCMajor;
+            card.info.cc_minor = basalt::core::kCudaCCMinor;
+        }
+        const basalt::adapter::Cost lora{128 * kMiB, 0, 16};
+        o.serve = o.resident_cpu_experts = true;
+        const PeerKeep keep{512 * kMiB, 640 * kMiB, 300 * kMiB, 200 * kMiB, peer_adapter_bytes(o, lora)};
+        PeerSpec s;
+        s.deal = PeerDeal::Experts;
+        s.reserve = 128 * kMiB;
+        s.unit.assign(600, 32 * kMiB);
+        MemoryPlan p;
+        plan_peers(o.gpus, rooms, s, {0, peer_keep_bytes(keep, true), peer_keep_bytes(keep, false)}, p);
+        CHECK(p.why.empty() && p.cards.size() == 2 && p.cards[0].experts == 260 && p.cards[1].experts == 276);
+        // One older peer turns off the entire prompt split, whichever position it occupies.
+        o.gpus.cards[2].info.cc_major = 8;
+        o.gpus.cards[2].info.cc_minor = 9;
+        CHECK(peer_adapter_bytes(o, lora) == 0);
+        std::swap(o.gpus.cards[1].info, o.gpus.cards[2].info);
+        CHECK(peer_adapter_bytes(o, lora) == 0);
+        o.gpus.cards[1].info = {};   // an unknown capability does not rule out the split
+        CHECK(peer_adapter_bytes(o, lora) == lora.dense);
+        o.gpus.cards.erase(o.gpus.cards.begin() + 1);
+        CHECK(peer_adapter_bytes(o, lora) == lora.dense);
+        o.serve = false;
+        CHECK(peer_adapter_bytes(o, lora) == 0);
+        o.serve = true;
+        o.resident_cpu_experts = false;
+        CHECK(peer_adapter_bytes(o, lora) == 0);
+        o.resident_cpu_experts = true;
+        o.peer_exclusive = true;
+        CHECK(peer_adapter_bytes(o, lora) == 0);
+        // A routed adapter uploads the dense factors too, even without a prompt stage.
+        CHECK(peer_adapter_bytes(o, {128 * kMiB, 32 * kMiB, 16}) == 160 * kMiB);
+    }
     // an expert tier's placement (ExpertTier::open and plan_ext): 10 layers of 64 experts of 4 MiB, 8 routed
     {
         TierAsk t;

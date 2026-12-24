@@ -211,15 +211,14 @@ std::vector<model::CardMemory> peer_cards(const model::MemoryAsk& ask, const Opt
     for (size_t i = 0; i < o.peer_reserves_mib.size(); ++i) s.reserves.push_back((uint64_t) std::max(o.peer_reserve_for(i), 128) * kMiB);
     const int64_t units = o.peer_exclusive ? ranked - slots : ranked;
     for (int64_t k = 0; k < units; ++k) s.unit.push_back(core::PeerExperts::slot_bytes(k % g.n_layers));
+    engine_local::PeerKeep t;
+    t.tier = core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) + serve::kStartRuntimeBytes;
+    t.pin_map = core::pin_mapping_bytes(pinned);
+    t.split = peer_split_bound(o, g, head, n_vocab, ask.cards[0].device, ask.cards[1].device);
+    t.prompt = prompt_bytes;
+    t.adapters = adapters;
     std::vector<uint64_t> keep(ask.cards.size(), 0);
-    for (size_t i = 1; i < ask.cards.size(); ++i) {
-        engine_local::PeerKeep t;
-        t.tier = core::PeerExperts::device_overhead_bytes(g.n_embd, g.n_ff) + serve::kStartRuntimeBytes;
-        t.pin_map = core::pin_mapping_bytes(pinned);
-        t.split = i == 1 ? peer_split_bound(o, g, head, n_vocab, ask.cards[0].device, ask.cards[i].device) : 0;
-        t.prompt = (i == 1 ? prompt_bytes : 0) + adapters;
-        keep[i] = engine_local::peer_keep_bytes(t, i == 1);
-    }
+    for (size_t i = 1; i < ask.cards.size(); ++i) keep[i] = engine_local::peer_keep_bytes(t, i == 1);
     const size_t first = p.cards.size();
     model::plan_peers(o.gpus, ask.cards, s, keep, p);
     return {p.cards.begin() + (std::ptrdiff_t) first, p.cards.end()};
@@ -722,7 +721,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
             // A short profile cannot place its unranked pairs on a peer either.
             const int64_t ranked = k.profile_blobs.empty() ? n_experts : (int64_t) k.profile_blobs.size();
             const auto peers = peer_cards(ask, r, g, c.experts, ranked, la.pinned, head_form, n_vocab, peer_prompt.peer,
-                                          adapters.dense + adapters.experts, p);
+                                          engine_local::peer_adapter_bytes(r, adapters), p);
             int64_t dealt = 0;
             for (const model::CardMemory& q : peers) dealt += q.experts;
             on_gpus_full = std::min(ranked, c.experts_full + dealt);
