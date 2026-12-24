@@ -188,6 +188,38 @@ void peer_plan(bool stq) {
     check(tight.cards.size() == 2 && !tight.why.empty() && tight.cards[1].experts == 0, "one byte short for peer homes");
 }
 
+// Four experts per row: eight sessions need 256 peer entries, above the default 128.
+void batch_peer_plan() {
+    using namespace basalt;
+    Spec sp;
+    sp.include_engram_meta = sp.include_engram_section = false;
+    sp.geometry =
+        R"({"block_count":2,"embedding_length":256,"expert_count":4,"expert_used_count":4,)"
+        R"("expert_feed_forward_length":256,"expert_shared_count":1,"attention.compress_ratios":[0,2]})";
+    TempPack tp{std::filesystem::temp_directory_path() / ("ds41_pack_test_" + std::to_string(++g_case_id) + ".basalt")};
+    check(write_pack(tp.path, sp.sections()), "write batch peer pack");
+    model::MemoryAsk ask;
+    ask.req.paths = {tp.str()};
+    ask.req.gpus.mode = program::GpuMode::Peer;
+    ask.req.gpus.cards.resize(2);
+    ask.req.gpus.cards[1].device = 1;
+    ask.context = 4096;
+    constexpr uint64_t room = 32ull << 30;
+    ask.cards = {{0, 0, room, room}, {1, 1, room, room}};
+    const auto capacity = core::PeerExperts::capacity();
+    const auto runtime = [&](int sessions) {
+        ask.req.sessions = sessions;
+        model::MemoryPlan p;
+        DsModel::plan_memory(ask, p);
+        check(p.cards.size() == 2 && p.reason.empty() && p.why.empty(), "batch peer plan", p.reason + p.why);
+        check(core::PeerExperts::capacity() == capacity, "planning preserves peer capacity");
+        return p.cards.size() == 2 ? p.cards[1].runtime : 0;
+    };
+    const uint64_t solo = runtime(1);
+    check(runtime(8) > solo, "a wider decode window needs more peer memory");
+    check(runtime(1) == solo, "a batch plan leaves the next single-session plan unchanged");
+}
+
 void expect_reject(const Spec& sp, const char* label, const char* needle) {
     Pack p;
     std::string err;
@@ -201,6 +233,7 @@ void expect_reject(const Spec& sp, const char* label, const char* needle) {
 int main() {
     peer_plan(false);
     peer_plan(true);
+    batch_peer_plan();
     // 1. Valid packs across all five supported Engram row types (IQ4_NL, Q5_K, Q6_K, MXFP4, MXFP8).
     struct RowTypeCase {
         int type;

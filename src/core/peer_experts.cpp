@@ -126,20 +126,27 @@ namespace {
 
 size_t g_min_scratch = 0;
 
+int64_t capacity_for(int64_t entries) { return std::min(std::max(g_cap, entries), kMetaMax); }
+
 }  // namespace
 
-size_t peer_experts_detail::scratch_bytes(int64_t n_ff) {
-    return std::max<size_t>(g_min_scratch, basalt::kernels::native_expert_scratch_bytes(g_cap, n_ff));
+size_t peer_experts_detail::scratch_bytes(int64_t n_ff, int64_t cap) {
+    return std::max<size_t>(g_min_scratch, basalt::kernels::native_expert_scratch_bytes(cap, n_ff));
 }
 
 
 void PeerExperts::set_min_scratch(size_t bytes) { g_min_scratch = bytes; }
-void PeerExperts::set_capacity(int64_t entries) { g_cap = std::min<int64_t>(std::max<int64_t>(g_cap, entries), kMetaMax); }
+void PeerExperts::set_capacity(int64_t entries) { g_cap = capacity_for(entries); }
 int64_t PeerExperts::capacity() { return g_cap; }
 
 uint64_t PeerExperts::device_overhead_bytes(int64_t n_embd, int64_t n_ff) {
-    return (uint64_t) scratch_bytes(n_ff) + (uint64_t) g_cap * n_embd * sizeof(float) * 2 + kMetaBytes +
-           (uint64_t) g_cap * act_row_bytes(n_embd);
+    return device_overhead_bytes(n_embd, n_ff, 0);
+}
+
+uint64_t PeerExperts::device_overhead_bytes(int64_t n_embd, int64_t n_ff, int64_t entries) {
+    const int64_t cap = capacity_for(entries);
+    return (uint64_t) scratch_bytes(n_ff, cap) + (uint64_t) cap * n_embd * sizeof(float) * 2 + kMetaBytes +
+           (uint64_t) cap * act_row_bytes(n_embd);
 }
 
 bool PeerExperts::open(int device, const std::vector<std::pair<int32_t, int32_t>>& ranked, const ExpertCache& primary,
@@ -197,7 +204,7 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
     On on(device);
     device_ = device;
     // scratch first, so the slots take what is really left
-    const size_t scratch = scratch_bytes(n_ff);
+    const size_t scratch = scratch_bytes(n_ff, g_cap);
     const bool alloc_ok =
         ck(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "stream", err) &&
         ck(cudaStreamCreateWithFlags(&refill_, cudaStreamNonBlocking), "refill stream", err) &&

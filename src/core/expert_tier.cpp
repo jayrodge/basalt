@@ -896,8 +896,8 @@ static std::optional<prefill::PeerShare::Dims> share_dims(const ExpertTierSpec& 
     return d;
 }
 
-uint64_t ExpertTierSpec::peer_overhead_bytes() const {
-    const uint64_t decode = PeerExperts::device_overhead_bytes(n_embd, n_ff);
+uint64_t ExpertTierSpec::peer_overhead_bytes(int batch_rows) const {
+    const uint64_t decode = PeerExperts::device_overhead_bytes(n_embd, n_ff, (int64_t) batch_rows * top_k);
     const auto d = share_dims(*this, nullptr);
     return decode + (d ? prefill::PeerShare::peer_bytes(*d) : 0);
 }

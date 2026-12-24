@@ -124,6 +124,8 @@ public:
     /// The device bytes `open` allocates besides the expert slots (buffers and kernel scratch), taken before the
     /// slots are sized from what is left.
     static uint64_t device_overhead_bytes(int64_t n_embd, int64_t n_ff);
+    /// As after set_capacity(entries), without increasing the live tier's capacity.
+    static uint64_t device_overhead_bytes(int64_t n_embd, int64_t n_ff, int64_t entries);
     /// The least scratch a tier opens with, for a model whose experts need more than the native kernels (before any open).
     static void set_min_scratch(size_t bytes);
     /// The most entries (rows x routed experts) a launch takes, for a model whose wide windows use the tier (before any open); never less than the default.

@@ -156,7 +156,7 @@ struct ExpertTierSpec {
     int ring_pieces = 0;
     uint64_t share_stride = 0;   ///< bytes between experts in a second card's prompt staging (the largest layer's)
     int share_max_tokens = 0;    ///< most tokens of a prompt chunk
-    uint64_t peer_overhead_bytes() const;   ///< decode and prompt buffers allocated on each peer before sizing slots
+    uint64_t peer_overhead_bytes(int batch_rows = 0) const;   ///< decode and prompt buffers allocated on each peer before sizing slots
     /// --route-tail-skip R and --route-prior LAMBDA (basalt/model/route_flags.hpp; 0 = off): the tier keeps the device
     /// table of the experts the GPUs hold that the model's decode windows route with (ExpertTier::publish_held).
     int route_tail_skip = 0;

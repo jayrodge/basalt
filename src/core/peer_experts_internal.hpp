@@ -17,7 +17,7 @@ namespace peer_experts_detail {
 
 extern int64_t g_cap;   // entries per layer: MAXT tokens x up to 16 routed experts, unless the model asks for more
 
-size_t scratch_bytes(int64_t n_ff);
+size_t scratch_bytes(int64_t n_ff, int64_t cap);
 
 constexpr int64_t kMetaMax = 1280;      // the most entries a tier can be asked to take (set_capacity): the widest batch window's rows times the experts a row uses
 
