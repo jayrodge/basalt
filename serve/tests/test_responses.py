@@ -846,8 +846,9 @@ class AssemblerStreaming(unittest.TestCase):
 
         dialect = Hy4Flash()
         t = dialect.tags
-        # The parser closes the JSON of a broken key but never confirms the call.
-        broken = t.calls + t.call + "read" + t.key + "path" + t.call_end
+        # One argument has already reached the client when the next key breaks.
+        first = t.key + "path" + t.key_end + t.value + "sample" + t.value_end
+        broken = t.calls + t.call + "read" + first + t.key + "limit" + t.call_end
         sibling = t.call + "ping" + t.call_end + t.calls_end
         for tail, finish in ((sibling, "stop"), (t.calls_end + "After", "stop"), (sibling, "length")):
             with self.subTest(tail=tail, finish=finish):
@@ -859,6 +860,7 @@ class AssemblerStreaming(unittest.TestCase):
                 events += asm.finish({"finish": finish})
                 items = [e["item"] for e in events if e["type"] == "response.output_item.done"]
                 self.assertEqual([i["status"] for i in items], ["incomplete", "completed"])
+                self.assertEqual(json.loads(items[0]["arguments"]), {"path": "sample"})
                 self.assertEqual(events[-1]["type"], "response.incomplete")
                 result = collect(events)
                 self.assertEqual(result["output"], items)
