@@ -277,7 +277,8 @@ if(BUILD_TESTING)
   # the Q8_0 token embedding with its hot rows in VRAM, bit for bit against the mapped-only gather and ggml's reference
   basalt_gpu_test(NAME native_expert_parity_q8_embd_hot COMMAND native_expert_parity --q8-embd-hot)
   # NVFP4 on the CPU tier: AVX2/AVX-512 dots vs plain C, the expert with its tail scales vs a double reference
-  basalt_gpu_test(NAME native_expert_parity_nvfp4 COMMAND native_expert_parity --synthetic nvfp4/nvfp4 nvfp4/nvfp4)
+  basalt_gpu_test(NAME native_expert_parity_nvfp4 COMMAND native_expert_parity --synthetic
+    nvfp4/nvfp4 nvfp4/nvfp4 nvfp4/nvfp4@2048:512)
   set_tests_properties(native_expert_parity_nvfp4 PROPERTIES TIMEOUT 120)
   add_executable(exl3_rows_parity tests/kernels/exl3_rows_parity.cpp)
   target_include_directories(exl3_rows_parity PRIVATE ${_gpu_include_directories})
