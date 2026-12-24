@@ -522,6 +522,7 @@ class Api(unittest.TestCase):
 class StopLogprobs(unittest.TestCase):
     def _reply(self, pieces, stops, stream=False, anthropic=False, thinking=False, tools=None):
         from pathlib import Path
+
         from serve.frontend import ChatTemplate
         from serve.service import Service
         from serve.util.text import ByteTokenizer
@@ -536,7 +537,8 @@ class StopLogprobs(unittest.TestCase):
             def generate(self, ids, max_new, sampling, cancel, session=None):
                 for i in range(max_new):
                     t = logprobs.Token(1000 + i)
-                    t.lp = (-0.25, [(int(t), -0.25)])
+                    score = -0.25 * (i + 1)
+                    t.lp = (score, [(int(t), score)])
                     yield t
 
         tok = Tok()
@@ -561,6 +563,10 @@ class StopLogprobs(unittest.TestCase):
                         text, logs = self._reply(pieces, stops, stream, anthropic)
                         self.assertEqual(text, "a")
                         self.assertEqual([e["token"] for e in logs["content"]], ["a"])
+                        # Repeated "a" tokens have different scores. Keep the first token's own alternatives.
+                        entry = logs["content"][0]
+                        self.assertEqual(entry["logprob"], -0.25)
+                        self.assertEqual(entry["top_logprobs"], [{"token": "a", "bytes": [97], "logprob": -0.25}])
 
     def test_stop_across_utf8_bytes_and_inside_one_token(self):
         text, logs = self._reply([b"\xc3", b"\xa9", b"\xc3", b"\xa9", b"!"], ["é!"])
