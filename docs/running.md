@@ -416,7 +416,10 @@ Basalt refuses settings that would leave the machine without memory, and never s
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.
-- `--resident-budget-gib` is an upper limit. Qwen4-35B-A3B caps the page-locked copy at the room above the floor.
+- `--resident-budget-gib` limits the expert weights kept in RAM. On Qwen4 and Flash-Next, adaptive swaps can
+  reserve extra pinned RAM for spare slots when there is room above the floor. The `cache complement ready` line
+  in the startup log shows the total resident and pinned amounts. If the engine allocates spare slots,
+  `free places for the adaptive swaps` shows their size separately from the expert weights.
 - The automatic RAM copy leaves the adaptive swaps' free places room beside the experts, so they need no setting of
   their own. An explicit `--resident-budget-gib` within the places' own size of the RAM room gives back the coldest
   experts for them: an evicted expert with nowhere to go is not evicted at all, and the tier moves nothing.

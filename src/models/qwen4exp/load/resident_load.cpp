@@ -186,7 +186,7 @@ int resident_load(Context& context) {
             context.after->push_back([&](std::string& e) {
                 if (!src.finish_complement(context.loader->unbuffered(), e)) return false;
                 if (o.serve) basalt::platform::watch_resident_ram(true, src.resident_bytes());
-                basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
+                basalt::log::info("basalt generate", "resident RAM mode: %.2f GiB total (%s), %lld experts in the GPU "
                                      "cache; adaptive swaps %s",
                              (double) src.resident_bytes() / 1073741824.0,
                              src.complement_pinned() ? "page-locked" : src.locked_bytes() > 0 ? "locked" : "pageable",

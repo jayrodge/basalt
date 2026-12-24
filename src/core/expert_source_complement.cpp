@@ -559,8 +559,10 @@ bool FileExpertSource::plan_cache_complement(
         for (const auto& [b, n] : spare_sizes)
             for (int64_t i = 0; i < n; ++i, at += stride(b)) spare_free_.emplace_back(at, b);
         if (!spare_sizes.empty())
-            basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
-                         (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
+            basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB) "
+                                 "in addition to %.2f GiB for experts",
+                         (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0,
+                         (double) spare_at / 1073741824.0);
     }
     complement_ready_ = true;
     return true;
