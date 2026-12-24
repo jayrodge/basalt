@@ -862,6 +862,18 @@ void ExpertTier::release_peer_reduce() {
         if (sh) sh->release_reduce();
 }
 
+prefill::PeerShare::Dims ExpertTierSpec::share_dims() const {
+    prefill::PeerShare::Dims d;
+    d.n_embd = n_embd;
+    d.n_ff = n_ff;
+    d.group_bytes = (size_t) share_stride * (size_t) d.launch_experts;
+    d.act_bytes = prefill::mmq::q8_bytes(share_max_tokens, n_embd);
+    d.max_tokens = share_max_tokens;
+    d.max_rows = (int64_t) share_max_tokens * top_k;
+    d.n_expert = n_expert;
+    return d;
+}
+
 // Second card `card`'s prompt share takes its buffers before the card's slots are sized, and the prices of its layers.
 bool ExpertTier::open_share(size_t card, std::string& err) {
     // A model that states no prompt chunk has no prompt share: the peer holds and computes experts, and the model's own
@@ -886,14 +898,7 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
                 if (is_exl3_or_stq(t)) return true;
         }
     }
-    prefill::PeerShare::Dims d;
-    d.n_embd = s_.n_embd;
-    d.n_ff = s_.n_ff;
-    d.group_bytes = (size_t) s_.share_stride * (size_t) d.launch_experts;
-    d.act_bytes = prefill::mmq::q8_bytes(s_.share_max_tokens, s_.n_embd);
-    d.max_tokens = s_.share_max_tokens;
-    d.max_rows = (int64_t) s_.share_max_tokens * s_.top_k;
-    d.n_expert = n_expert_;
+    const auto d = s_.share_dims();
     int main_dev = 0;
     cudaGetDevice(&main_dev);
     // the share runs on the card that holds the block's homes: start_peer hands it device pointers into that card's slots

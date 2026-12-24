@@ -7,6 +7,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/prefill/peer_share.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/models/vram_reserve.hpp"
 #include "models/deepseek41/context_policy.hpp"
@@ -113,12 +114,13 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // ExpertTier::open on what is left, with the tier's spec and reserve
     const core::ExpertTierSpec spec = m.tier_spec(0);
     const core::ExpertTier::Reserve r = m.tier_reserve(0);
+    const auto prompt = m.prompt_dims();
     model::TierAsk t;
     // the KV floor (--kv-pool full|N), held before the tier out of the pool's budget (what the weights and the first session
     // leave above the reserve and a long chunk's prompt workspaces) and what the tier's least placement leaves
     if (p.why.empty()) {
         const uint64_t free_now = c.free > c.weights ? c.free - c.weights : 0;
-        const uint64_t keep = c.reserve + prefillp::chunk_bytes(m.prompt_dims(), prefillp::kGridChunk, prefillp::kGridChunk) + prefillp::kMargin;
+        const uint64_t keep = c.reserve + prefillp::chunk_bytes(prompt, prefillp::kGridChunk, prefillp::kGridChunk) + prefillp::kMargin;
         std::vector<model::KvFloorLaid> laid;
         const uint64_t slots = (uint64_t) (std::max(req.sessions, 1) - 1) * m.slot_buffer_bytes(0);   // out of the budget, as the start takes them
         const auto shape = m.kv_floor_shape(0);
@@ -163,6 +165,9 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;
     peers.keep = core::PeerExperts::device_overhead_bytes(spec.n_embd, spec.n_ff);
+    // The loader opens the MMQ prompt buffers before sizing each peer's slots. STQ stages separately.
+    if (req.gpus.mode == program::GpuMode::Peer && ask.cards.size() > 1 && spec.share_max_tokens > 0 && !prompt.stq_dq_bytes)
+        peers.keep += prefill::PeerShare::peer_bytes(spec.share_dims());
     peers.reserve = (uint64_t) spec.peer_reserve_mib << 20;
     for (size_t i = 0; i < spec.peer_reserves_mib.size(); ++i) peers.reserves.push_back((uint64_t) spec.peer_reserve_for(i) << 20);
     model::plan_tier_card(c, t, g.n_layers, "deepseek41: not enough device memory for the expert tier", p, req.gpus.mode == program::GpuMode::Peer ? &peers : nullptr);

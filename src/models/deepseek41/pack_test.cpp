@@ -4,7 +4,11 @@
 #include "models/deepseek41/pack.hpp"
 
 #include "basalt/core/model_format.hpp"
+#include "basalt/core/peer_experts.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/peer_share.hpp"
 #include "models/deepseek41/engram_rows.hpp"
+#include "models/deepseek41/model.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -139,6 +143,51 @@ bool try_open(const Spec& sp, Pack& p, std::string& err) {
     return open_pack(tp.str(), p, err);
 }
 
+// One peer slot per layer beside the user reserve and the buffers opened before placement.
+void peer_plan(bool stq) {
+    using namespace basalt;
+    Spec sp;
+    sp.include_engram_meta = sp.include_engram_section = false;
+    if (stq) sp.layout = "# experts v7\n0 192 192 0 32 192\n1 192 192 128 32 192\n";
+    TempPack tp{std::filesystem::temp_directory_path() / ("ds41_pack_test_" + std::to_string(++g_case_id) + ".basalt")};
+    if (!write_pack(tp.path, sp.sections())) {
+        check(false, "write peer plan pack");
+        return;
+    }
+    model::MemoryAsk ask;
+    ask.req.paths = {tp.str()};
+    ask.req.gpus.mode = program::GpuMode::Peer;
+    ask.req.gpus.cards.resize(2);
+    ask.req.gpus.cards[1].device = 1;
+    ask.req.expert_cache = 4;
+    ask.req.peer_reserve_mib = 128;
+    ask.context = 4096;
+    uint64_t keep = core::PeerExperts::device_overhead_bytes(256, 256);
+    if (!stq) {
+        prefill::PeerShare::Dims d;
+        d.n_embd = d.n_ff = 256;
+        d.max_tokens = prefillp::kMaxChunk;
+        d.max_rows = 2 * d.max_tokens;
+        d.n_expert = 4;
+        ExpertLayer layer;
+        layer.gu_type = 19, layer.d_type = 16, layer.blob_bytes = 32;
+        d.group_bytes = staged_stride(layer) * d.launch_experts;
+        d.act_bytes = prefill::mmq::q8_bytes(d.max_tokens, d.n_embd);
+        keep += prefill::PeerShare::peer_bytes(d);
+    }
+    constexpr uint64_t reserve = 128ull << 20, room = 32ull << 30;
+    ask.cards = {{0, 0, room, room}, {1, 1, keep + reserve + 2 * 256, room}};
+    model::MemoryPlan fit;
+    DsModel::plan_memory(ask, fit);
+    check(fit.cards.size() == 2 && fit.reason.empty() && fit.why.empty() && fit.cards[1].runtime == keep &&
+              fit.cards[1].reserve == reserve && fit.cards[1].experts == 2,
+          stq ? "STQ skips the MMQ prompt share" : "peer fits one expert per layer beside the prompt share", fit.reason + fit.why);
+    --ask.cards[1].free;
+    model::MemoryPlan tight;
+    DsModel::plan_memory(ask, tight);
+    check(tight.cards.size() == 2 && !tight.why.empty() && tight.cards[1].experts == 0, "one byte short for peer homes");
+}
+
 void expect_reject(const Spec& sp, const char* label, const char* needle) {
     Pack p;
     std::string err;
@@ -150,6 +199,8 @@ void expect_reject(const Spec& sp, const char* label, const char* needle) {
 }  // namespace
 
 int main() {
+    peer_plan(false);
+    peer_plan(true);
     // 1. Valid packs across all five supported Engram row types (IQ4_NL, Q5_K, Q6_K, MXFP4, MXFP8).
     struct RowTypeCase {
         int type;
