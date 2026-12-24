@@ -60,7 +60,8 @@ bool adapters_placed(const Context& context, std::string& err) {
     bool ok = on(0, 0, *context.multi_gpu ? (*context.split_at)[0] : layers, true);
     for (const auto& st : *context.stages) ok = ok && on(st->dev, st->lb, st->le, true);
     for (const auto& st : *context.pstages) ok = ok && on(st->dev, st->lo, st->hi, false);   // (such a prompt keeps to the main card)
-    if (context.peer->valid()) ok = ok && on(context.peer->device(), 0, layers, true);
+    // Prompt stages check their dense factors above. An expert-only peer needs adapters only for routed experts.
+    if (bank->experts() && context.peer->valid()) ok = ok && on(context.peer->device(), 0, layers, true);
     return ok;
 }
 
