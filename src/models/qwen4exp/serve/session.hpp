@@ -51,6 +51,11 @@ public:
     basalt::model::Result round_begin(int running) override;
     basalt::model::Result decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) override;
     int max_window() const override;
+    basalt::spec::RelaxedDrafting relaxed_drafting() const override {
+        if (!e_.mtp_on || e_.df_on || e_.dm_on) return {};
+        const auto& o = e_.o;
+        return {o.relaxed_drafting, o.relax_special_from, o.relax_call_open, o.relax_call_close};
+    }
     int max_lookup_window() const override;
     int solo_series_rows(const SeriesHistory& h) const override;
     int window_limit(int64_t pos) const override;

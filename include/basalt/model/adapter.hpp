@@ -21,6 +21,7 @@
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
+#include "basalt/spec/relaxed_drafting.hpp"
 #include "basalt/spec/suffix_drafter.hpp"
 
 #include <cstdint>
@@ -155,6 +156,7 @@ struct DecodeRequest {
     /// Optional: if non-null and the session verified a draft tree, written with the accepted draft count (0..n_tokens-1),
     /// and row_tokens[0..*tree_accepted] holds the accepted tokens followed by the bonus token.
     int* tree_accepted = nullptr;
+    const spec::RelaxedDrafting* relax = nullptr;  ///< eligible sampled solo windows only
 };
 
 /// The merged tokens of an encoded picture or video group: `nx` across, `ny` down (0: placed as a sequence). `w` and `h`
@@ -411,6 +413,8 @@ public:
     /// are verified the same way, so only speed changes. Sessions returning false receive grammar draft pruning only
     /// by design, never forced appends.
     virtual bool copy_drafts() const { return false; }
+    /// The launch threshold and token boundaries for models supporting relaxed drafting.
+    virtual spec::RelaxedDrafting relaxed_drafting() const { return {}; }
     virtual bool owns_side_table() const { return false; }
     /// The proposals a window's prompt lookup may carry to replace a drafter's launch.
     /// A model that owns a per-token side table has a drafter worth filling the

@@ -260,6 +260,8 @@ public:
     bool window_failed() const { return false; }
     bool window_refused() const { return refused_; }
     const char* window_error() const { return error_.c_str(); }
+    float default_relax() const override { return rt_.session().relaxed_drafting().threshold; }
+    basalt::spec::RelaxedDrafting relax_;
     void relax_note_forced(int) {}
     int accept_drafts(int T);
     int tree_acc_ = -1;

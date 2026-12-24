@@ -259,7 +259,11 @@ The wide cases in `dec_gdn_parity` check bitwise agreement across window widths 
 
 Under sampling, a draft with target probability P or more is kept even when the target's own draw would differ. At that row the output
 is then greedy: total-variation distance from the model's distribution is 1 - p(d), and 0 elsewhere. Greedy, `logit_bias`, JSON
-formats, the quality gate, batch slots and tool-name tokens stay exact.
+formats, the quality gate, control tokens and tokens inside tool calls stay exact.
+
+This applies to solo MTP windows, including a single-slot server. Multi-slot batch requests, grammars and active
+script filters stay exact. Set `relaxed_drafting` to `false` or `0` to override a launch threshold for one request.
+Relaxed output can vary with the drafts offered, even with the same sampling seed.
 
 Replay, per generated token (TV = mean total-variation per token; gain = extra tokens per window):
 

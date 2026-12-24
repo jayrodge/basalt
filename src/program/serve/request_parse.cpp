@@ -154,6 +154,7 @@ Flow Request::parse() {
     else if (req_think_close < -1) bad = "think_close: an integer >= -1";
     else if (!(req_top_p > 0.0f && req_top_p <= 1.0f)) bad = "top_p: 0 < top_p <= 1";
     else if (req_top_k < -1) bad = "top_k: an integer >= 0 (0 or -1 = off)";
+    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (!(req_min_p >= 0.0f && req_min_p <= 1.0f)) bad = "min_p: 0 <= min_p <= 1";
     else if (req_penalty_last_n < 0 || req_penalty_last_n > runtime_.kPenaltyWindowCap)
         bad = "penalty_last_n: 0 to the engine's penalty window (4096)";
@@ -189,7 +190,6 @@ Flow Request::parse() {
         if (req_top_k <= 0 || req_top_k > basalt::kernels::kSamplerNarrowMax)
             bad = "dyna_lo/dyna_hi, sm_f: the dynamic temperature needs top_k 1..64";
     }
-    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);

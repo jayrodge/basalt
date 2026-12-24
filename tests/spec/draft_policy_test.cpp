@@ -22,6 +22,7 @@
 //  15. drafting that loses pauses for most rounds, measures itself again, and drafts again when its rounds get cheap;
 //  16. an untimed policy always drafts.
 #include "basalt/spec/draft_policy.hpp"
+#include "basalt/spec/relaxed_drafting.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -60,6 +61,38 @@ int run(DraftPolicy& p, float stated, float q, int rounds, double (*c)(int)) {
 
 int run_draft_policy_test() {
     std::printf("draft_policy_test\n");
+    {
+        basalt::spec::RelaxedDrafting relax{0.5f, 100, 101, 102};
+        const int32_t window[] = {0, 1, 2, 3, 4};
+        int32_t picks[] = {1, 8, 7, 6, 5};
+        relax.apply(window, 5, picks, [](int i) { return i == 2 ? 0.49f : 0.5f; });
+        check(picks[0] == 1 && picks[1] == 2 && picks[2] == 7 && picks[3] == 6 && picks[4] == 5,
+              "relax: keep a tie at the threshold, stop at the first rejection, leave the bonus alone");
+        relax.threshold = 0.0f;
+        relax.apply(window, 5, picks, [](int) { return 1.0f; });
+        check(picks[2] == 7, "relax: an explicit zero keeps the original draws");
+    }
+    {
+        basalt::spec::RelaxedDrafting relax{0.1f, 100, 101, 102};
+        auto likely = [](int) { return 0.9f; };
+        const int32_t window[] = {0, 101, 2, 102, 3};
+        int32_t picks[] = {101, 7, 102, 8, 9};
+        relax.apply(window, 5, picks, likely);
+        check(picks[1] == 7 && picks[3] == 8 && !relax.in_call, "relax: a tool opens inside the window");
+        relax.observe(101);
+        relax.apply(window + 1, 4, picks + 1, likely);
+        check(picks[1] == 7, "relax: a continued tool call stays exact");
+        picks[1] = 2;
+        relax.apply(window + 1, 4, picks + 1, likely);
+        check(picks[3] == 3 && relax.in_call, "relax: resume after the close without committing speculative state");
+        relax.observe(102);
+        picks[0] = 1;
+        relax.apply(window, 5, picks, likely);
+        check(picks[0] == 1, "relax: a draft cannot insert a control token");
+        picks[1] = 100;
+        relax.apply(window + 1, 4, picks + 1, likely);
+        check(picks[1] == 100, "relax: a draft cannot displace a control token");
+    }
     {
         DraftPolicy p(6);
         for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));   // MTP windows of 4: 3 tokens each

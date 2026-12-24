@@ -86,6 +86,14 @@ class RawApi(unittest.TestCase):
 
 
 class Completions(RawApi):
+    def test_relaxed_drafting_override_reaches_the_engine(self):
+        for threshold, key in ((False, "relax=0"), (0.3, "relax=0.3")):
+            with self.subTest(threshold=threshold):
+                status, _ = self.completion(temperature=1.0, relaxed_drafting=threshold)
+                self.assertEqual(status, 200)
+                self.assertIn(key, self.engine.sampling_keys(self.asked()[1]).split())
+        self.assertEqual(self.completion(relaxed_drafting=1.1)[0], 400)
+
     def test_logit_bias_reaches_the_engine(self):
         for stream in (False, True):
             with self.subTest(stream=stream):

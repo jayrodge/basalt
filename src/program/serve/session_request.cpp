@@ -7,6 +7,17 @@ namespace basalt::program::serve {
 
 void SessionRequest::decode_state_begin() {
     draws_ = (uint64_t) reply_drawn();
+    relax_ = {};
+    // A single-slot continuous server admits even a lone request through BGEN. A multi-slot batch stays exact.
+    const bool solo = runtime_.admit_slot < 0 || rt_.o.batch == 1;
+    if (solo && req_relax > 0.0f && !req_sp.greedy && !req_bias_present && req_grammar_text.empty() &&
+        !script_guard.on && ppl == nullptr) {
+        relax_ = rt_.session().relaxed_drafting();
+        if (relax_.special_from > 0) {
+            relax_.threshold = req_relax;
+            for (int32_t token : ids32) relax_.observe(token);   // includes a reply being continued
+        }
+    }
     forced_ = 0;
     n_draft_ = 0;
     hybrid_drafts_ = false;
@@ -133,6 +144,7 @@ bool SessionRequest::run_window(int T, int e0, int&) {
     if (tail_only) d.next_token = &outv[(size_t) e0];
     else (T > 1 ? d.row_tokens : d.next_token) = outv.data();
     d.sampling = &req_sp;
+    if (relax_.threshold > 0.0f && e0 == 0 && T > 1) d.relax = &relax_;
     d.history = hist_n > 0 ? history_.data() : nullptr;
     d.history_len = hist_n;
     forced_ = e0;
@@ -175,6 +187,8 @@ void SessionRequest::note_draft_probs(bool from_sfx, int n_neural) {
 bool SessionRequest::commit(int keep, std::string& e, int phase) {
     if (phase != 2) return true;
     draws_ += (uint64_t) (keep - forced_);
+    if (relax_.threshold > 0.0f)
+        for (int i = forced_; i < keep; ++i) relax_.observe(outv[(size_t) i]);
     basalt::model::ModelSession* s = &rt_.session();
     const basalt::model::Result r = s->decode_kept(&s, &keep, 1);
     if (!r.ok()) e = r.message;
@@ -267,6 +281,7 @@ Flow SessionRequest::set_sampling() {
 }
 
 void SessionRequest::slot_init(BSlot& sl) {
+    sl.relax = relax_;
     if (!batch_first && n_draft_ > 0) {
         sl.n_dr = std::min(n_draft_, (int) std::size(sl.dr));
         std::copy_n(drafts_.data(), sl.n_dr, sl.dr);

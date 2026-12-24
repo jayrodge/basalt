@@ -237,7 +237,9 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     // entries (kPromoteMargin), and a saved routing profile also counts every row.
     if (r.n_tokens == ver.series_rows() && !peer.valid() && heat.empty())
         drive.d.usage_weight = (float) ver.solo_max_t() / (float) r.n_tokens;
+    if (r.relax) ver.set_draft_probe(true);
     const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);
+    if (r.relax) ver.set_draft_probe(false);
     drive.d.usage_weight = 1.0f;
     ver.set_taps_hook(nullptr);
     if (!ran || drive.d.failed) {
@@ -246,6 +248,8 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     }
     if (loan_return_.state.active()) ++loan_return_.windows;
     if (!solo_early_err_.empty()) return {Status::Error, solo_early_err_};
+    // Keep the drafter's state and the picks returned to the caller in agreement.
+    if (r.relax) r.relax->apply(r.tokens, r.n_tokens, solo_out, [this](int i) { return ver.draft_prob(i); });
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
     solo_own_ = r.drawn_drafts;

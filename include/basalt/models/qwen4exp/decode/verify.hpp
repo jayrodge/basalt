@@ -219,7 +219,12 @@ public:
     /// token t + 1 (t < T - 1), for relaxed acceptance.  The picks are unchanged.  Off by default; set per request.
     void set_draft_probe(bool on) { draft_probe_ = on; if (next_) next_->set_draft_probe(on); }
     /// Valid after a sampled run() with the probe on.
-    float draft_prob(int t) const { return next_ ? next_->draft_prob(t) : ((volatile float*) h_qp_)[t]; }
+    float draft_prob(int t) const {
+        if (next_) return next_->draft_prob(t);
+        // A greedy phase or a batch window leaves the previous probe untouched.
+        if (last_batch_ || !fl_.probe || t < 0 || t + 1 >= fl_.T) return 0.0f;
+        return ((volatile float*) h_qp_)[t];
+    }
     /// After a sampled run(): row t's kept list at [t * kTopIds, (t + 1) * kTopIds), best first, -1 after it.
     /// nullptr after a window that did not sample.
     static constexpr int kTopIds = 8;
