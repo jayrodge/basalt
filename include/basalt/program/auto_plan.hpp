@@ -24,6 +24,11 @@ struct AutoGiven {
     int pool_workers_value = 0;
 };
 
+/// Drop peer copies only when doing so takes the remaining experts off disk.
+inline bool prefer_peer_exclusive(uint64_t full, uint64_t exclusive, uint64_t room) {
+    return exclusive <= room && room < full;
+}
+
 struct AutoInputs {
     uint64_t ram_total = 0;               ///< bytes
     uint64_t ram_available = 0;           ///< bytes

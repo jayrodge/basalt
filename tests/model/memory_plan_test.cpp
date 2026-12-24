@@ -5,7 +5,9 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/memory_plan.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_split_plan.hpp"
+#include "peer_deal.hpp"
 #include "peer_keep.hpp"
+#include "pin_plan.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -464,6 +466,41 @@ int main() {
         MemoryPlan p;
         plan_peers(c, rooms, s, std::vector<uint64_t>(4, 0), p);
         CHECK(p.cards.size() == 3 && has(p.why, "GPU 3"));
+    }
+    // A peer can keep the primary's coldest expert unless giving up its RAM copy avoids a read from disk.
+    {
+        using namespace basalt::models::qwen4exp;
+        constexpr uint64_t GiB = 1024 * kMiB;
+        std::vector<CardRoom> rooms;
+        const GpuCards c = gpu_cards(basalt::program::GpuMode::Peer, {32, 16}, rooms);
+        generate::PinFacts f;
+        f.expert_bytes = 15 * GiB;
+        f.profile_blobs = {3 * GiB, 5 * GiB, 7 * GiB};
+        const auto deal = [&](uint64_t room) {
+            PeerSpec s;
+            s.deal = PeerDeal::Experts;
+            const bool exclusive = generate::plan_peer_exclusive(f, 1, 16 * GiB, room);
+            s.unit = engine_local::peer_deal_bytes({3 * GiB, 5 * GiB, 7 * GiB}, 1, !exclusive);
+            MemoryPlan p;
+            plan_peers(c, rooms, s, {0, 0}, p);
+            CHECK(p.why.empty() && p.cards.size() == 1);
+            return p.cards.empty() ? -1 : p.cards[0].experts;
+        };
+        basalt::platform::HostMemory h;
+        h.host_available = h.available = 18 * GiB;
+        h.host_pinnable = h.pinnable = 17 * GiB;
+        const auto pinned = [&](uint64_t held) { return generate::peer_copy_room(h, 32 * GiB, true, 2 * GiB, 0, held, 0); };
+        CHECK(deal(pinned(0)) == 3);
+        CHECK(deal(pinned(GiB)) == 2);
+        CHECK(generate::peer_copy_room(h, 32 * GiB, true, 2 * GiB, 0, GiB, UINT64_MAX) == 0);
+        CHECK(generate::plan_peer_exclusive(f, 1, 8 * GiB, 4 * GiB));
+        CHECK(!generate::plan_peer_exclusive(f, 1, 8 * GiB, 4 * GiB - 1));
+        CHECK(!generate::plan_peer_exclusive(f, 1, 8 * GiB, 12 * GiB));
+        h.cgroup_available = 2 * GiB;
+        const auto pageable = [&] { return generate::peer_copy_room(h, 32 * GiB, false, 2 * GiB, 8 * GiB, GiB, 0); };
+        CHECK(deal(pageable()) == 3);   // capacity, not the currently free 2 GiB
+        h.cgroup_limit = 16 * GiB;
+        CHECK(pageable() == 8 * GiB && deal(pageable()) == 2);
     }
     // #2941: the plan's peer keep is the start's keep sizing over the same terms - the mappings locked after the cache
     // and the first peer's split and prompt rows beside the tier's own loads - so a deal over the start's measured

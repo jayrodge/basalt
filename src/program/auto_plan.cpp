@@ -10,10 +10,6 @@ namespace basalt::program {
 
 namespace {
 constexpr double kGiB = 1073741824.0;
-
-bool fits(uint64_t complement, const AutoInputs& in) {
-    return in.ram_available >= in.floor_bytes && complement <= in.ram_available - in.floor_bytes;
-}
 }  // namespace
 
 const char* auto_affinity_name(AutoAffinity a) {
@@ -38,7 +34,8 @@ AutoPlan choose_auto(const AutoInputs& in) {
         p.peer_exclusive = g.peer_exclusive_value;
         p.peer_exclusive_src = AutoSource::Given;
     } else {
-        p.peer_exclusive = in.peer && in.serve && !fits(in.complement_full, in) && fits(in.complement_peer_excl, in);
+        p.peer_exclusive = in.peer && in.serve && in.ram_available >= in.floor_bytes &&
+                           prefer_peer_exclusive(in.complement_full, in.complement_peer_excl, in.ram_available - in.floor_bytes);
     }
 
     // Resident: what fits, capped at the complement and its optional copies.

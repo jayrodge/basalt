@@ -98,6 +98,10 @@ The dry run covers:
   With `--expert-cache N`, the plan stops at N or the end of the ranking, whichever comes first. If those
   experts exceed the estimated room, the verdict is `no`. The plan sizes peer slots in the order the peers load them,
   starting with the ranked experts left off the main card, then any copies from its coldest slots.
+  When serving with one peer and a resident RAM copy, the plan estimates whether the start will select
+  `peer-exclusive` automatically. It omits copies when the remaining experts fit in RAM only if the peer
+  keeps its experts off the host. The estimate uses available RAM for a pinned copy and physical capacity
+  for a pageable copy. A change in free memory before startup can change the decision.
   The full-context check counts the packed experts that fit beside the KV cache, even when fewer
   slots of the largest size would fit.
 - Qwen3.5/3.6/3.8 (`qwen35`, `qwen35moe`): one card, and split over any number of cards at the start's cut, each card's layers,

@@ -3,6 +3,7 @@
 // mapping, so the cache's estimate charges these bytes at the rate a probe measures.
 
 #include "basalt/core/exact_slots.hpp"
+#include "basalt/program/auto_plan.hpp"
 #include "basalt/program/conv_cache.hpp"
 
 #include <algorithm>
@@ -95,6 +96,26 @@ inline uint64_t blob_sum(const std::vector<int64_t>& blobs, size_t from, size_t 
     uint64_t bytes = 0;
     for (size_t i = from; i < to && i < blobs.size(); ++i) bytes += (uint64_t) blobs[i];
     return bytes;
+}
+
+/// Room left for the mandatory copy at the peer decision. A pinned tier uses free memory after the
+/// host buffers are allocated. A pageable tier uses capacity, including the ancestor and leaf limits.
+inline uint64_t peer_copy_room(const platform::HostMemory& host, uint64_t total, bool pin, uint64_t reserve,
+                               uint64_t headroom, uint64_t held, uint64_t buffers) {
+    const auto m = pin ? host : host.capacity(total ? total : host.host_available);
+    const uint64_t extra = std::max(headroom, core::plan_reserve(reserve)) - reserve + core::pin_tracking_bytes(buffers);
+    uint64_t available = platform::ram_usable(m, reserve, pin);
+    if (pin) {
+        available -= std::min(available, held);
+        available -= std::min(available, buffers);
+    }
+    return core::ram_tier_room(available, extra, pin);
+}
+
+/// Only the uncached experts decide whether the peer keeps copies. Prompt loans and swap spares are optional.
+inline bool plan_peer_exclusive(const PinFacts& f, size_t cached, uint64_t peer_room, uint64_t room) {
+    const uint64_t full = f.expert_bytes - std::min(f.expert_bytes, blob_sum(f.profile_blobs, 0, cached));
+    return program::prefer_peer_exclusive(full, full - std::min(full, peer_room), room);
 }
 
 /// The RAM copy's locked bytes are the experts no GPU tier holds at the start (the profile's hottest, as far as each

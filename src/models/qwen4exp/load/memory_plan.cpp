@@ -8,6 +8,7 @@
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "models/qwen4exp/decode/layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
@@ -208,18 +209,13 @@ uint64_t peer_split_bound(const Options& o, const core::ModelGeometry& g, const 
 // paid, the mappings locked after the cache, and the first peer's split and prompt rows beside them
 std::vector<model::CardMemory> peer_cards(const model::MemoryAsk& ask, const Options& o, const core::ModelGeometry& g,
                                           int64_t slots, const std::vector<uint64_t>& peer_slots, uint64_t pinned,
+                                          const generate::PinFacts& pf,
                                           const core::NativeHead::Form& head,
                                           int64_t n_vocab, uint64_t prompt_bytes, uint64_t adapters, model::MemoryPlan& p) {
     model::PeerSpec s;
     s.deal = model::PeerDeal::Experts;
     s.reserve = (uint64_t) std::max(o.peer_reserve_mib, 128) * kMiB;
     for (size_t i = 0; i < o.peer_reserves_mib.size(); ++i) s.reserves.push_back((uint64_t) std::max(o.peer_reserve_for(i), 128) * kMiB);
-    if (!peer_slots.empty()) {
-        s.unit = engine_local::peer_deal_bytes(peer_slots, (size_t) slots, !o.peer_exclusive);
-    } else {
-        const int64_t units = g.n_layers * g.n_expert - (o.peer_exclusive ? slots : 0);
-        for (int64_t k = 0; k < units; ++k) s.unit.push_back(core::PeerExperts::slot_bytes(k % g.n_layers));
-    }
     std::vector<uint64_t> keep(ask.cards.size(), 0);
     for (size_t i = 1; i < ask.cards.size(); ++i) {
         engine_local::PeerKeep t;
@@ -228,6 +224,39 @@ std::vector<model::CardMemory> peer_cards(const model::MemoryAsk& ask, const Opt
         t.split = i == 1 ? peer_split_bound(o, g, head, n_vocab, ask.cards[0].device, ask.cards[i].device) : 0;
         t.prompt = (i == 1 ? prompt_bytes : 0) + adapters;
         keep[i] = engine_local::peer_keep_bytes(t, i == 1);
+    }
+    bool exclusive = o.peer_exclusive;
+    if (!o.peer_exclusive_given && o.serve && o.resident_cpu_experts && ask.cards.size() == 2 &&
+        !peer_slots.empty() && ask.host_snapshot) {
+        const uint64_t spare = s.reserve_for(0) + keep[1];
+        const uint64_t peer_room = ask.cards[1].free - std::min(ask.cards[1].free, spare);
+        const int64_t chunk = o.prefill_auto ? std::max<int64_t>(8192, std::min<int64_t>(o.prefill_auto_max, p.context))
+                                             : o.prefill_chunk;
+        const uint64_t row = 2 * (uint64_t) g.n_embd * sizeof(float);
+        if (chunk > 0 && row > UINT64_MAX / (uint64_t) chunk) {
+            p.reason = "--prefill: host buffers exceed the address space";
+            return {};
+        }
+        const uint64_t buffers = chunk > 0 ? row * (uint64_t) chunk : 0;
+        uint64_t held = p.host.pinned + p.host.pageable + p.host.ple;
+        // At the peer decision only the solo chain's whole GDN blocks have been reserved.
+        if (pf.pin && o.prompt_cache > 0) {
+            core::ConversationStateSizes z;
+            std::string error;
+            if (core::conversation_state_sizes(g, z, error) && z.gdn >= core::CheckpointBytes::allocator_type::kMinBytes) {
+                const auto bytes = core::conversation_checkpoint_bytes(g, 0, g.n_layers);
+                held += generate::checkpoint_blocks(bytes, {z.gdn}, (uint64_t) o.checkpoint_pool_mib * kMiB, o.prompt_cache, 0).pinned;
+            }
+        }
+        const uint64_t room = generate::peer_copy_room(*ask.host_snapshot, ask.host_total, pf.pin, (uint64_t) o.ram_reserve_mib * kMiB,
+                                                       o.resident_headroom, held, buffers);
+        exclusive = generate::plan_peer_exclusive(pf, (size_t) slots, peer_room, room);
+    }
+    if (!peer_slots.empty()) {
+        s.unit = engine_local::peer_deal_bytes(peer_slots, (size_t) slots, !exclusive);
+    } else {
+        const int64_t units = g.n_layers * g.n_expert - (exclusive ? slots : 0);
+        for (int64_t k = 0; k < units; ++k) s.unit.push_back(core::PeerExperts::slot_bytes(k % g.n_layers));
     }
     const size_t first = p.cards.size();
     model::plan_peers(o.gpus, ask.cards, s, keep, p);
@@ -596,6 +625,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // Streamed target K/V and the MTP ring's backing are page-locked in RAM. What one card's start has
     // registered by the time it sizes its cache (the n-gram table read from RAM, the embedding, the block drafter's
     // codebooks, those K/V copies) costs that card the mapping's page tables out of the free memory the cache is sized from.
+    if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
+        p.host.ple_mode = ask.req.ple_io;
+        if (ask.req.ple_io == "ram") p.host.ple = ple;
+    }
     if (mtp_on) p.host.pinned += core::MtpDrafter::host_bytes(k.draft, want, spec, o.mtp_window, std::max(o.batch, 0));
     if (!split) {
         p.host.pinned += (uint64_t) (o.serve ? sessions : 1) * core::session_host_bytes(g, want);
@@ -618,8 +651,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
                 c.workspace += b.vram;
             }
         }
-        const uint64_t ple = ask.req.ple_io == "ram" ? tensor_bytes(tensors, "per_layer_token_embd.weight") : 0;
-        c.workspace += core::pin_mapping_bytes(p.host.pinned + ple);
+        c.workspace += core::pin_mapping_bytes(p.host.pinned + p.host.ple);
     }
 
     // what the start allocates after the cache, beside the reserve: cache_size's late terms, from the same functions
@@ -665,10 +697,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     // the checkpoint pool: the conversations --prompt-cache keeps and one for a save, each a running state, up to its limit
     const uint64_t running = la.checkpoint_layers > 0 ? generate::late_bytes(la, 0, 0, false).checkpoint : 0;
     const uint64_t checkpoints = o.prompt_cache > 0 ? std::min<uint64_t>((uint64_t) o.checkpoint_pool_mib * kMiB,
-                                                                         (uint64_t) (o.prompt_cache + 1) * running)
+                                                                         ((uint64_t) o.prompt_cache + 1) * running)
                                                     : 0;
+    generate::PinFacts pf;
     {   // the host bytes the server locks after the cache (pin_plan.hpp): the RAM copy of the experts and the checkpoints
-        generate::PinFacts pf;
         pf.experts_in_ram = r.resident_cpu_experts;
         pf.pin = r.resident_pin;
         pf.expert_bytes = experts_bytes;
@@ -742,7 +774,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.cards.push_back(c);
         on_gpus_full = c.experts_full;
         if (peer && p.why.empty()) {   // peers can take the rest of the ranking, then copies unless exclusive
-            const auto peers = peer_cards(ask, r, g, c.experts, k.peer_slots, la.pinned, head_form, n_vocab, peer_prompt.peer,
+            const auto peers = peer_cards(ask, r, g, c.experts, k.peer_slots, la.pinned, pf, head_form, n_vocab, peer_prompt.peer,
                                           adapters.dense + adapters.experts, p);
             int64_t dealt = 0;
             for (const model::CardMemory& q : peers) dealt += q.experts;
@@ -766,10 +798,6 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.host.experts = n_experts - on_gpus_full;
     p.host.expert_bytes = experts_bytes;
     p.host.pinned += checkpoints + peer_prompt.host;
-    if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
-        p.host.ple_mode = ask.req.ple_io;
-        if (ask.req.ple_io == "ram") p.host.ple = ple;
-    }
     p.host.available = ask.host_available;
 
     if (p.why.empty() && !r.mmap_experts && experts_bytes > ask.host_available) {

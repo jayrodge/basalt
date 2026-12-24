@@ -18,6 +18,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/peer_hooks.hpp"
+#include "basalt/platform/memory.hpp"
 
 namespace basalt::core {
 class ModelFile;
@@ -71,6 +72,9 @@ struct MemoryAsk {
     int64_t context = 0;
     /// The planner's reads of the pack, shared by this ask's copies (the driver's alternatives).
     std::shared_ptr<PackReads> reads = std::make_shared<PackReads>();
+    /// The full reading behind the host figures, including the shared and leaf limits used to apply the RAM reserve.
+    std::optional<platform::HostMemory> host_snapshot;
+    uint64_t host_total = 0;              ///< physical capacity for a pageable copy of the experts
 };
 
 /// One card's part of the start.
