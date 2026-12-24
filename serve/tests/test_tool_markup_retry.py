@@ -98,6 +98,31 @@ class Retry(unittest.TestCase):
         self.assertIn("Your last reply ended with a tool call that was not run",
                       tok.decode(engine.prompts[1]))           # the note the retry read
 
+    def test_cancelling_the_retry_keeps_the_original_prompt_counts(self):
+        class CancelRetry(MockEngine):
+            def generate(self, ids, max_new, sampling, cancel, **kwargs):
+                if self.requests:  # the retry reused the entire prompt and read only part of the note
+                    cancel.set()
+                    self.last = {"finish": "cancel", "reused": 1000, "prompt_read": 7, "prompt_ms": 1, "read_ms": 1,
+                                 "generated": 0, "decode_ms": 0}
+                    return
+                try:
+                    yield from super().generate(ids, max_new, sampling, cancel, **kwargs)
+                finally:
+                    self.last = {"finish": "stop", "reused": 200, "prompt_read": 800, "prompt_ms": 100,
+                                 "generated": len(self.script), "decode_ms": 20}
+
+        tok = ByteTokenizer()
+        svc = Service(CancelRetry(tok, STRAY), tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        events = list(svc.run(tok.encode("x" * 1000), False, TOOLS, 2000, {}, threading.Event(), stream_tools=True))
+        done = events[-1][1]
+        self.assertEqual(done["finish"], "cancel")
+        self.assertIn("tool_markup_retry", done)
+        self.assertEqual(svc.history[-1]["prompt_tokens"], 1000)
+        self.assertEqual(svc.accounting.totals["prompt"], 1000)
+        self.assertEqual((done["timings"]["cache_n"], done["timings"]["prompt_n"]), (200, 800))
+        self.assertEqual(done["timings"]["read_per_second"], 7000)  # the retry read seven tokens in one ms
+
     def test_the_prose_before_the_dead_markup_goes_out(self):
         # the hold keeps everything from the first opener, so the retry gives back the answer's own prose and drops
         # only the block that is no call

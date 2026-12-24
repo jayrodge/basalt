@@ -69,10 +69,14 @@ class ServiceFinish:
                 # Only a new DONE populates pass_counts. Leave the engine's own last pass intact.
                 last = dict(getattr(self.engine, "last", None) or {}) if st["pass_counts"] else {}
                 last.update(st["pass_counts"])
-                if (st.get("passes") or 0) > 1 and last.get("decode_ms") is not None:
+                # A later pass has already seen the whole user prompt. Its partial read belongs to the
+                # continuation and still pairs with its own read_ms for the net read rate.
+                multiple = (st.get("passes") or 0) > 1
+                seen = len(ids) if multiple else prompt_tokens_seen(len(ids), last)
+                if multiple and last.get("decode_ms") is not None:
                     last["decode_ms"], last["generated"] = st["decode_ms"], st["decoded"]
                 timings = self._finish_request(
-                    st, path, ids=ids, n=n, finish=finish, cancel=cancel, last=last, before=before,
+                    st, path, seen=seen, n=n, finish=finish, cancel=cancel, last=last, before=before,
                     reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
                     admitted=admitted, kv_refused=kv_refused,
                 )
@@ -95,7 +99,7 @@ class ServiceFinish:
                     self.status.pop("tool", None)
         return timings
 
-    def _finish_request(self, st, path, *, ids, n, finish, cancel, last, before, reused0, prompt_ms0,
+    def _finish_request(self, st, path, *, seen, n, finish, cancel, last, before, reused0, prompt_ms0,
                         arrived: float, admitted: float | None = None, kv_refused: str | None = None):
         """Settle a finished request before the next one sets its status. Call with status_lock held. `admitted`: when
         the engine began reading its prompt (None: it never did); `kv_refused`: "admit" or "grow" when the KV pool had
@@ -110,7 +114,6 @@ class ServiceFinish:
         routed = last["lookups"] + (last.get("offloaded") or 0) if last.get("lookups") is not None else 0
         pcie_share = round(last["offloaded"] / routed, 3) if last.get("offloaded") is not None and routed else None
         ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
-        seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
         account = self.accounting
         account.requests_done += 1
         for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),

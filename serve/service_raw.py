@@ -236,7 +236,8 @@ class ServiceRaw:
                             last = dict(getattr(self.engine, "last", {}) or {}) \
                                 if getattr(self.engine, "last", None) is not engine_last0 else {}
                             timings = self._finish_request(
-                                st, path, ids=ids, n=n, finish=finish, cancel=cancel, last=last, before=before,
+                                st, path, seen=prompt_tokens_seen(len(ids), last), n=n, finish=finish,
+                                cancel=cancel, last=last, before=before,
                                 reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
                                 admitted=stamps.get("admitted"), kv_refused=kv_refused,
                             )
