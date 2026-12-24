@@ -60,13 +60,13 @@ if(BUILD_TESTING)
 
     add_executable(ernie55_pack_test
         src/models/ernie55/pack_test.cpp
-        src/models/ernie55/pack.cpp
     )
     target_include_directories(ernie55_pack_test
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
-    target_link_libraries(ernie55_pack_test PRIVATE model_file platform)
+    target_link_libraries(ernie55_pack_test PRIVATE model_ernie55)
     basalt_cpu_test(NAME ernie55_pack_test COMMAND ernie55_pack_test)
+    set_tests_properties(ernie55_pack_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
 
     add_executable(ernie55_context_policy_test
         src/models/ernie55/context_policy_test.cpp

@@ -862,49 +862,56 @@ void ExpertTier::release_peer_reduce() {
         if (sh) sh->release_reduce();
 }
 
-prefill::PeerShare::Dims ExpertTierSpec::share_dims() const {
-    prefill::PeerShare::Dims d;
-    d.n_embd = n_embd;
-    d.n_ff = n_ff;
-    d.group_bytes = (size_t) share_stride * (size_t) d.launch_experts;
-    d.act_bytes = prefill::mmq::q8_bytes(share_max_tokens, n_embd);
-    d.max_tokens = share_max_tokens;
-    d.max_rows = (int64_t) share_max_tokens * top_k;
-    d.n_expert = n_expert;
-    return d;
-}
-
-// Second card `card`'s prompt share takes its buffers before the card's slots are sized, and the prices of its layers.
-bool ExpertTier::open_share(size_t card, std::string& err) {
+// A dry run uses the pack's own spec. Only the loader may also have a per-expert layout installed.
+static std::optional<prefill::PeerShare::Dims> share_dims(const ExpertTierSpec& s, const kernels::cpu::ExpertLayout* lay) {
     // A model that states no prompt chunk has no prompt share: the peer holds and computes experts, and the model's own
     // prompt path reads them the way it reads the rest, so no staging goes on that card.
-    if (!s_.share_max_tokens) return true;
+    if (!s.share_max_tokens) return std::nullopt;
     // EXL3/STQ packs use their own prompt path instead of MMQ PeerShare; skip staging so the peer keeps all VRAM for slots.
     auto is_exl3_or_stq = [](int t) {
         return kernels::cpu::exl3_supported(t) || kernels::cpu::stq_pair_supported(t);
     };
-    const auto& lay = kernels::cpu::expert_layout();
-    for (int l = 0; l < n_layers_; ++l) {
-        const ExpertTierSpec::Layer& el = s_.layers[(size_t) l];
-        if (is_exl3_or_stq(el.gu_type) || is_exl3_or_stq(el.d_type)) return true;
+    for (int l = 0; l < s.n_layers; ++l) {
+        const ExpertTierSpec::Layer& el = s.layers[(size_t) l];
+        if (is_exl3_or_stq(el.gu_type) || is_exl3_or_stq(el.d_type)) return std::nullopt;
         for (int t : el.expert_gu_type)
-            if (is_exl3_or_stq(t)) return true;
+            if (is_exl3_or_stq(t)) return std::nullopt;
         for (int t : el.expert_d_type)
-            if (is_exl3_or_stq(t)) return true;
-        if (!lay.expert_bytes.empty() && lay.n_layers == n_layers_ && lay.has_per_expert(l)) {
-            for (int t : lay.expert_gu_type[(size_t) l])
-                if (is_exl3_or_stq(t)) return true;
-            for (int t : lay.expert_d_type[(size_t) l])
-                if (is_exl3_or_stq(t)) return true;
+            if (is_exl3_or_stq(t)) return std::nullopt;
+        if (lay && !lay->expert_bytes.empty() && lay->n_layers == s.n_layers && lay->has_per_expert(l)) {
+            for (int t : lay->expert_gu_type[(size_t) l])
+                if (is_exl3_or_stq(t)) return std::nullopt;
+            for (int t : lay->expert_d_type[(size_t) l])
+                if (is_exl3_or_stq(t)) return std::nullopt;
         }
     }
-    const auto d = s_.share_dims();
+    prefill::PeerShare::Dims d;
+    d.n_embd = s.n_embd;
+    d.n_ff = s.n_ff;
+    d.group_bytes = (size_t) s.share_stride * (size_t) d.launch_experts;
+    d.act_bytes = prefill::mmq::q8_bytes(s.share_max_tokens, s.n_embd);
+    d.max_tokens = s.share_max_tokens;
+    d.max_rows = (int64_t) s.share_max_tokens * s.top_k;
+    d.n_expert = s.n_expert;
+    return d;
+}
+
+uint64_t ExpertTierSpec::peer_overhead_bytes() const {
+    const uint64_t decode = PeerExperts::device_overhead_bytes(n_embd, n_ff);
+    const auto d = share_dims(*this, nullptr);
+    return decode + (d ? prefill::PeerShare::peer_bytes(*d) : 0);
+}
+
+// Second card `card`'s prompt share takes its buffers before the card's slots are sized, and the prices of its layers.
+bool ExpertTier::open_share(size_t card, std::string& err) {
+    const auto d = share_dims(s_, &kernels::cpu::expert_layout());
+    if (!d) return true;
     int main_dev = 0;
     cudaGetDevice(&main_dev);
     // the share runs on the card that holds the block's homes: start_peer hands it device pointers into that card's slots
     const int dev = peers_[card]->device();
     auto share = std::make_unique<prefill::PeerShare>();
-    if (!share->open(main_dev, dev, d, err)) return false;
+    if (!share->open(main_dev, dev, *d, err)) return false;
     shares_.push_back(std::move(share));
     return true;
 }

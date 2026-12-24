@@ -1,9 +1,13 @@
 // src/models/ernie55/pack_test.cpp - unit test for ERNIE-5.5 context policy, cache layout, BF16 check, and pack/meta validation (CPU-only).
 #include "basalt/core/model_format.hpp"
+#include "basalt/core/peer_experts.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/ernie55/cache_layout.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/peer_share.hpp"
 #include "models/ernie55/context_policy.hpp"
+#include "models/ernie55/model.hpp"
 #include "models/ernie55/pack.hpp"
 
 #include <algorithm>
@@ -11,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -265,6 +270,38 @@ int main(int argc, char** argv) {
             std::string err;
             expect(open_pack(tf.path, pk, err), "valid synthetic pack opens");
             expect(pk.geo.n_layers == 2 && pk.geo.n_expert == 512 && pk.geo.gate_softcap == 4.0f, "geometry parsed");
+        }
+
+        // One peer slot beside its decode and prompt buffers, then one byte short of a slot.
+        {
+            using namespace basalt;
+            model::MemoryAsk ask;
+            ask.req.paths = {tf.path};
+            ask.req.gpus.mode = program::GpuMode::Peer;
+            ask.req.gpus.cards.resize(2);
+            ask.req.gpus.cards[1].device = 1;
+            ask.req.expert_cache = 16;
+            ask.req.peer_reserve_mib = 128;
+            ask.context = 4096;
+            prefill::PeerShare::Dims d;
+            d.n_embd = d.n_ff = 2048;  // routed latent, not the model width
+            d.n_expert = 512;
+            d.max_tokens = 32768;
+            d.max_rows = 10 * d.max_tokens;
+            // The synthetic 64-byte blob fits in one stride aligned to 16 and the MXFP4 block.
+            d.group_bytes = std::lcm(size_t{16}, ggml_type_size(GGML_TYPE_MXFP4)) * d.launch_experts;
+            d.act_bytes = prefill::mmq::q8_bytes(d.max_tokens, d.n_embd);
+            const uint64_t keep = core::PeerExperts::device_overhead_bytes(d.n_embd, d.n_ff) + prefill::PeerShare::peer_bytes(d);
+            constexpr uint64_t reserve = 128ull << 20, room = 32ull << 30;
+            ask.cards = {{0, 0, room, room}, {1, 1, keep + reserve + 256, room}};
+            model::MemoryPlan fit;
+            ErnieModel::plan_memory(ask, fit);
+            expect(fit.reason.empty() && fit.why.empty() && fit.cards.size() == 2 && fit.cards[1].runtime == keep &&
+                       fit.cards[1].reserve == reserve && fit.cards[1].experts == 1, "one peer slot beside prompt buffers");
+            --ask.cards[1].free;
+            model::MemoryPlan tight;
+            ErnieModel::plan_memory(ask, tight);
+            expect(tight.cards.size() == 2 && !tight.why.empty() && tight.cards[1].experts == 0, "one byte short for a peer slot");
         }
 
         // Missing required keys must fail loudly with the missing key name

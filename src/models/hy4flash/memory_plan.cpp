@@ -4,7 +4,6 @@
 #include "models/hy4flash/model.hpp"
 
 #include "basalt/core/alloc_granule.hpp"
-#include "basalt/core/peer_experts.hpp"
 #include "basalt/core/elastic_kv.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -139,7 +138,7 @@ void Hy4Model::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;
-    peers.keep = core::PeerExperts::device_overhead_bytes(spec.n_embd, spec.n_ff);
+    peers.keep = spec.peer_overhead_bytes();
     peers.reserve = (uint64_t) spec.peer_reserve_mib << 20;
     for (size_t i = 0; i < spec.peer_reserves_mib.size(); ++i) peers.reserves.push_back((uint64_t) spec.peer_reserve_for(i) << 20);
     model::plan_tier_card(c, t, n_moe, "hy4flash: not enough device memory for the expert tier", p, req.gpus.mode == program::GpuMode::Peer ? &peers : nullptr);

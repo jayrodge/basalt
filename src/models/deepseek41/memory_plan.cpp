@@ -4,10 +4,8 @@
 #include "models/deepseek41/model.hpp"
 
 #include "basalt/core/alloc_granule.hpp"
-#include "basalt/core/peer_experts.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "basalt/platform/memory.hpp"
-#include "basalt/prefill/peer_share.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/models/vram_reserve.hpp"
 #include "models/deepseek41/context_policy.hpp"
@@ -164,10 +162,7 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;
-    peers.keep = core::PeerExperts::device_overhead_bytes(spec.n_embd, spec.n_ff);
-    // The loader opens the MMQ prompt buffers before sizing each peer's slots. STQ stages separately.
-    if (req.gpus.mode == program::GpuMode::Peer && ask.cards.size() > 1 && spec.share_max_tokens > 0 && !prompt.stq_dq_bytes)
-        peers.keep += prefill::PeerShare::peer_bytes(spec.share_dims());
+    peers.keep = spec.peer_overhead_bytes();
     peers.reserve = (uint64_t) spec.peer_reserve_mib << 20;
     for (size_t i = 0; i < spec.peer_reserves_mib.size(); ++i) peers.reserves.push_back((uint64_t) spec.peer_reserve_for(i) << 20);
     model::plan_tier_card(c, t, g.n_layers, "deepseek41: not enough device memory for the expert tier", p, req.gpus.mode == program::GpuMode::Peer ? &peers : nullptr);
