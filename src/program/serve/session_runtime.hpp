@@ -334,6 +334,8 @@ public:
             runtime_.err = r.message;
             return false;
         }
+        // Replay compares a linear reference. Only the first tree node is guaranteed to follow the anchor.
+        if (ppl != nullptr && is_tree_draft()) n_draft_ = 1;
         // Hybrid drafter -> suffix continuation: when confident drafts re-enter verbatim prompt text after an edit,
         // extend the window up to max_window() - 1 using the suffix index.
         if (rt_.sfx && ppl == nullptr && n_draft_ >= 4 && n_draft_ < max_window() - 1) {

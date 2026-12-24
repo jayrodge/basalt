@@ -96,6 +96,13 @@ def main():
             if not offered:
                 raise RuntimeError(f"ppl_force=1 offered no drafts in {forced_windows} windows")
 
+            # The first window emits the anchor. With only one pick left, no draft fits.
+            before = rows(out)
+            got, _, short_offered = request(proc, prompt, 2, "ppl=0 ppl_force=1")
+            if got != expected[:2] or short_offered or rows(out) != before:
+                raise RuntimeError(f"short forced replay gave {got!r}, offered {short_offered} drafts, "
+                                   f"wrote {rows(out) - before} bytes")
+
             # The replay is a timing mode: relaxed drafting and the grammar change nothing it writes.
             for keys in ("relax=0.01", grammar, f"relax=0.01 {grammar}"):
                 before = rows(out)
