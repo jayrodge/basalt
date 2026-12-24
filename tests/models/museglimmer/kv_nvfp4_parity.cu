@@ -324,6 +324,9 @@ void prompt_staged_bitwise(mg::KvType kt, const char* label, int window, int64_t
             uint8_t* sk = kp + KV * (HD / 2);
             uint8_t* sv = vp + KV * (HD / 2);
             for (int i = 0; i < KV * (HD / mg::kKvGroup4); ++i) sk[i] = sv[i] = 0x20;
+        } else if (kt == mg::KvType::F8) {
+            // Clear the high exponent bit for finite E4M3 values of magnitude below two.
+            for (int i = 0; i < KV * HD; ++i) kp[i] &= 0xbf, vp[i] &= 0xbf;
         }
     }
     float *dq = up(q), *dg = up(gate), *dout_s = nullptr, *dout_i = nullptr;
@@ -379,21 +382,31 @@ void prompt_staged_bitwise(mg::KvType kt, const char* label, int window, int64_t
     char what[128];
     std::snprintf(what, sizeof what, "prompt staged == inline bitwise + fallback (%s, %s)", label, kind);
     check(eq && fallback_ok && state_fallback_ok && written_ok, what);
-    if (stage_cells && kt == mg::KvType::I8 && cells <= 4096) {
+    if (stage_cells && cells <= 8192) {   // keep the double reference off the long-context case
         const auto decoded = [&](const std::vector<uint8_t>& cache) {
             std::vector<float> values((size_t) cells * KV * HD);
             for (int64_t c = 0; c < cells; ++c) {
                 const auto* cell = cache.data() + (size_t) c * stride;
+                float* dst = values.data() + (size_t) c * KV * HD;
+                if (kt == mg::KvType::N4) {
+                    dequantize_cell(cell, dst);
+                    continue;
+                }
+                if (kt == mg::KvType::F8) {
+                    for (int i = 0; i < KV * HD; ++i) dst[i] = (float) e4m3(cell[i]);
+                    continue;
+                }
                 const auto* scales = reinterpret_cast<const uint16_t*>(cell + KV * HD);
                 for (int i = 0; i < KV * HD; ++i) {
                     const float scale = __half2float(__ushort_as_half(scales[i / mg::kKvGroup]));
                     const int code = cell[i] < 128 ? cell[i] : cell[i] - 256;
-                    values[(size_t) c * KV * HD + i] = code * scale;
+                    dst[i] = code * scale;
                 }
             }
             return values;
         };
-        prompt_reference(pos0, (int) rows, q, gate, decoded(kc), decoded(vc), os, "multi-stage INT8 against the double reference");
+        std::snprintf(what, sizeof what, "multi-stage %s against the double reference", label);
+        prompt_reference(pos0, (int) rows, q, gate, decoded(kc), decoded(vc), os, what);
     }
     if (window == 0) {   // the chunk in two parts
         const int64_t cut = rows * 3 / 8, row_f = H * HD;
@@ -477,6 +490,8 @@ int main(int argc, char** argv) {
     for (const Case c : {Case{mg::KvType::I8, "int8"}, Case{mg::KvType::N4, "nvfp4"}, Case{mg::KvType::F8, "fp8"}}) {
         prompt_staged_bitwise(c.kt, c.label, 0, 4096 + 256, 4096, 256, "global strided");
         prompt_staged_bitwise(c.kt, c.label, 0, 6144, 4096, 2048, "global, a whole chunk");
+        // Both pieces of the chunk qualify for staging. Rows straddle the last slab at key 4032 (FP8) or 4096.
+        prompt_staged_bitwise(c.kt, c.label, 0, 4401, 4017, 384, "global, three slabs", 2048);
         prompt_staged_bitwise(c.kt, c.label, 2048, 4128, 4093, 99, "sliding ring wrap");
         prompt_staged_bitwise(c.kt, c.label, 2048, 4128, 0, 129, "short ring partial tile");
     }

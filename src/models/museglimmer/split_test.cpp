@@ -473,8 +473,7 @@ int main() {
         check(PromptPath::bytes(ps.geo, false, true, 106496) == pp_stq,
               "the existing projection buffers cover 106496 INT8 cells");
         check(PromptPath::bytes(ps.geo, false, true, 262144) == pp_stq + (152ull << 20),
-              "only the excess of both FP16 planes is reserved at 256K");
-        // Split inference never expands prompt KV, even when the global layers have a long context.
+              "host staging reserves only the excess of both FP16 planes at 256K");
         // plan_split_memory queries window-GEMM residency, so run this check only when a CUDA device is present.
         int ndev = 0;
         if (cudaGetDeviceCount(&ndev) == cudaSuccess && ndev > 0) {
@@ -497,8 +496,14 @@ int main() {
                 basalt::model::MemoryPlan plan;
                 plan_split_memory(ask, ps, 262144, kv, plan);
                 const uint64_t expected = shared_bytes(ps.geo, 0, kv, 1, false, ps.has_stq);
+                check(shared_bytes(ps.geo, 1048576, kv, 1, false, ps.has_stq) == expected,
+                      "single-card device KV fits the projection planes even at 1M");
+                // The host path keeps the full planes, including INT8's two-slot decode alias.
+                const uint64_t extra = kv == KvType::I8 ? 168 : 152;
+                check(shared_bytes(ps.geo, 262144, kv, 1, false, ps.has_stq, false, kRows, true) == expected + (extra << 20),
+                      "host KV retains full staging at 256K");
                 check(plan.cards.size() == 2 && plan.cards[0].workspace == expected,
-                      "split workspace excludes the single-device prompt planes at 256K");
+                      "split device KV fits the projection planes at 256K");
             }
         } else {
             cudaGetLastError();
