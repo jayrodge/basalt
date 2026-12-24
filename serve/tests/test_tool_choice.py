@@ -152,6 +152,21 @@ class OpenAI(Base):
             finish = c["choices"][0]["finish_reason"] or finish
         return finish, [(names[i], json.loads(args[i])) for i in sorted(names)], reasoning
 
+    def test_apply_template_matches_the_first_prompt_for_a_forced_call(self):
+        for choice in ("required", self.NAMED):
+            for thinking in (False, True):
+                with self.subTest(choice=choice, thinking=thinking):
+                    self.engine.prompts.clear()
+                    body = {"model": "basalt", "messages": [{"role": "user", "content": "2+2?"}],
+                            "max_tokens": 600, "tools": FN, "tool_choice": choice,
+                            "chat_template_kwargs": {"enable_thinking": thinking}}
+                    code, preview = self.post("/apply-template", body)
+                    self.assertEqual(code, 200, preview)
+                    self.assertFalse(self.engine.prompts)
+                    code, reply = self.post("/v1/chat/completions", body)
+                    self.assertEqual(code, 200, reply)
+                    self.assertEqual(preview["prompt"], self.tok.decode(self.engine.prompts[0]))
+
     def test_forced_after_the_thinking(self):
         for choice, name in (("required", None), (self.NAMED, "search")):
             for stream in (False, True):

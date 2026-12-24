@@ -167,6 +167,10 @@ class ServicePrompt:
             return kwargs
         return {**kwargs, **effort_kwargs(self.reasoning_effort)}
 
+    def forced_prompt_tail(self, kwargs: dict, force: str | None) -> str:
+        """A forced call opens at the end of the prompt only when thinking is off."""
+        return self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
+
     def encode_prompt(self, messages, tools, kwargs, videos=None, force=None) -> list[int]:
         """The rendered, tokenized prompt (see render_text). `videos`: the text standing for each video in prompt order,
         put in place of the template's marker before the prompt is tokenized, so its timestamps are tokenized with the
@@ -180,8 +184,8 @@ class ServicePrompt:
             ids = self.tok.encode(prompt, parse_special=True)
         else:
             ids = self.tok.encode(prompt, parse_special=True, plain=plain, cuts=cuts)
-        if force and kwargs.get("enable_thinking", True) is False:
-            ids = ids + self.tok.encode(self.dialect.nothink_lead + force, parse_special=True)
+        if tail := self.forced_prompt_tail(kwargs, force):
+            ids = ids + self.tok.encode(tail, parse_special=True)
         return ids
 
     def _splice_videos(self, prompt: str, plain: list, cuts: list, videos: list[str]) -> tuple[str, list, list]:
@@ -263,7 +267,7 @@ class ServicePrompt:
         """The text path: the engine tokenizes, so the server sends the rendered prompt as it is and settles the
         answer cap with the engine (clip: cut to the room the context leaves)."""
         text, plain, cuts = self.render_text(messages, tools, kwargs)
-        tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
+        tail = self.forced_prompt_tail(kwargs, force)
         ctx = self.engine.max_context
         if ctx <= 0:
             if getattr(self.engine, "starting", False):
