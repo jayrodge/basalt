@@ -228,7 +228,10 @@ int resident_plan(Context& context) {
             const int32_t slot = stp->cache.slot_of(pr.first, pr.second);
             if (slot < 0) continue;
             if (slot < first) stage_held.push_back(pr);
-            else stage_lent_bytes += basalt::kernels::cpu::expert_layout().blob_size(pr.first, pr.second);
+            else {
+                context.stage_loans.push_back(pr);
+                stage_lent_bytes += basalt::kernels::cpu::expert_layout().blob_size(pr.first, pr.second);
+            }
         }
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
@@ -282,8 +285,14 @@ int resident_plan(Context& context) {
             adapt_fast_on ? (uint64_t) (o.adapt_swaps * kSatBoost + std::max(o.peer_adapt_swaps, o.adapt_swaps)) * blob : 0;
         // the lent slots' copies and the spares are kept as far as RAM allows: they do not decide whether the complement fits;
         // on an integrated GPU that already holds every expert in VRAM, duplicate copies and swap spares are omitted
-        in.extra_full = skip_uma_resident ? 0 : lent_bytes + spares_full;
-        in.extra_peer_excl = skip_uma_resident ? 0 : lent_bytes + spares_excl;
+        // The split's borrowed slots still cost file reads when the derived ceiling leaves their backups out.
+        const bool derived = have_hm && hm.available > 0 &&
+            basalt::core::detail::derive_pin_budget(o.resident_pin, o.resident_budget, !context.profile_all->empty());
+        const bool file_loans = basalt::core::detail::file_backed_loans(derived, !stages.empty());
+        const bool no_copy = skip_uma_resident || (file_loans && experts_in_vram);
+        const uint64_t backups = file_loans ? 0 : lent_bytes;
+        in.extra_full = no_copy ? 0 : backups + spares_full;
+        in.extra_peer_excl = no_copy ? 0 : backups + spares_excl;
         const uint64_t ram_res = basalt::platform::ram_reserve();
         const uint64_t headroom =
             std::max(o.resident_headroom, basalt::core::plan_reserve(ram_res)) +

@@ -246,6 +246,16 @@ void test_complement_plan() {
             "out-of-range pair accepted");
     require(!make_cache_complement_plan(2, 3, {0, 5}, {}, {}, offsets, bytes, error), "zero-size layer accepted");
 
+    // On a split the second card holds (1,0) and lends (1,1). Its loan must not displace the cold (1,2).
+    const std::vector<std::pair<int32_t, int32_t>> loans{{1, 1}};
+    for (bool derived : {false, true}) {
+        require(make_cache_complement_plan(2, 3, {3, 5}, {{0, 0}}, {{1, 0}}, offsets, bytes, error, nullptr,
+                                           file_backed_loans(derived, true) ? &loans : nullptr), error);
+        require(bytes == (derived ? 11 : 16) && offsets[5] == bytes - 5, "wrong split complement size");
+        require(cache_complement_blob_or_fallback(4, offsets, resident, mapped) == (derived ? mapped : resident + 6),
+                "wrong backing for the second card's loan");
+    }
+
     // An odd-sized layer must not take the following page-sized experts off the page grid.
     constexpr uint64_t page = 4096;
     require(make_cache_complement_plan(3, 3, {page, cache_complement_stride(page + 64, page), page},

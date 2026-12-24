@@ -65,7 +65,8 @@ bool make_cache_complement_plan(
     const std::vector<std::pair<int32_t, int32_t>>& primary_gpu_pairs,
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs,
     std::vector<uint64_t>& offsets, uint64_t& bytes, std::string& err,
-    const std::vector<uint64_t>* expert_bytes = nullptr);
+    const std::vector<uint64_t>* expert_bytes = nullptr,
+    const std::vector<std::pair<int32_t, int32_t>>* file_loans = nullptr);
 
 /// Resolve one blob through the compact copy when present, otherwise preserve its exact mapped-file fallback.
 const uint8_t* cache_complement_blob_or_fallback(
@@ -97,6 +98,12 @@ int64_t select_victim_reserve(const std::vector<std::pair<int32_t, int32_t>>& pr
 /// when it holds every expert of the complement (`complement_bytes`), so nothing is left to the files; otherwise 0,
 /// and the budget keeps the hottest experts it holds with no lend region.
 uint64_t budget_lend_room(uint64_t budget_bytes, uint64_t complement_bytes);
+
+/// A ranked, pinned complement with no explicit budget uses the page-lock ceiling on a paging driver.
+bool derive_pin_budget(bool pin, uint64_t budget_bytes, bool ranked);
+
+/// A derived multi-card budget leaves borrowed slots on the mapped file for every cache.
+inline bool file_backed_loans(bool derived_roof, bool peer_start) { return derived_roof && peer_start; }
 
 /// The lend region's room for a budget: budget_lend_room, except that the derived 45% roof (`derived_roof`, not a
 /// --resident-budget-gib) keeps no lend region when the experts run on more than one card (`peer_start`): the peer
@@ -296,6 +303,7 @@ public:
     /// `victim_quota` (optional, per layer): coldest prompt-lend primaries of each layer to leave unbacked as
     /// eligible eviction victims for adaptive promotion; [`prompt_lend_from`, `prompt_lend_hi`) bounds the
     /// prompt region (the KV tail at the cache's top stays backed). Both apply only with a lend region.
+    /// `stage_loans` are the borrowed slots on later cards of a layer split, separate from their held slots.
     /// pin_cache_complement in two steps, for a start's one pass: the copy is allocated and laid out and its reads are
     /// queued in `reads` (complement_ready() is true, blob() points at where each expert lands); a step of `reads` pins
     /// it once they have landed, before the pass copies from it, and finish_complement() reports it (`unbuffered`: the
@@ -307,7 +315,8 @@ public:
         const std::vector<std::pair<int32_t, int32_t>>* rank = nullptr, bool allow_empty = false,
         bool peer_start = false,
         const std::vector<int64_t>* victim_quota = nullptr, int64_t prompt_lend_from = -1,
-        int64_t prompt_lend_hi = -1);
+        int64_t prompt_lend_hi = -1,
+        const std::vector<std::pair<int32_t, int32_t>>& stage_loans = {});
     bool finish_complement(bool unbuffered, std::string& err);
     /// The bytes of a planned copy its step registers with the driver once its reads have landed (0 when there is none
     /// or it is registered): a tier sized before then leaves their mapping free (pin_mapping_bytes).

@@ -85,7 +85,8 @@ bool FileExpertSource::plan_cache_complement(
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs, int64_t lend_from_slot,
     uint64_t headroom_bytes, uint64_t budget_bytes, const std::vector<std::pair<int32_t, int32_t>>* rank,
     bool allow_empty, bool peer_start, const std::vector<int64_t>* victim_quota,
-    int64_t prompt_lend_from, int64_t prompt_lend_hi) {
+    int64_t prompt_lend_from, int64_t prompt_lend_hi,
+    const std::vector<std::pair<int32_t, int32_t>>& stage_loans) {
     err.clear();
     complement_reserved_.clear();   // a failed plan's marks must not leak into a quota-free retry
     const uint64_t ram_res = platform::ram_reserve();
@@ -142,8 +143,6 @@ bool FileExpertSource::plan_cache_complement(
     const std::vector<uint64_t>* plan_expert_strides = expert_strides.empty() ? nullptr : &expert_strides;
     std::vector<uint64_t> offsets;
     uint64_t bytes = 0;
-    if (!detail::make_cache_complement_plan(n_layers_, n_expert_, layer_strides, primary_gpu_pairs,
-                                            additional_gpu_pairs, offsets, bytes, err, plan_expert_strides)) return false;
     const bool what_fits = budget_bytes == kResidentWhatFits;   // the soft mode's second try
     basalt::platform::HostMemory budget_hm;
     bool have_budget_hm = false;
@@ -156,8 +155,7 @@ bool FileExpertSource::plan_cache_complement(
     // bound, and an oversized pin leaves the allocations that follow to fail.  The complement takes at most 45% of
     // total RAM there, under the page-lock ceiling.  A native Linux driver pins whatever RAM is free and charges no
     // other limit, so there the pin is bounded by the free RAM above the reserve, as any RAM copy is.
-    const bool wddm_pin = platform::kBoundHostRegistration || platform::gpu_memory_pages();
-    if (wddm_pin && budget_bytes == 0 && pin && rank != nullptr && !rank->empty()) {
+    if (detail::derive_pin_budget(pin, budget_bytes, rank != nullptr && !rank->empty())) {
         basalt::platform::HostMemory hm;
         uint64_t physical = 0;
         if (read_host_memory(hm, physical, pin)) {
@@ -184,6 +182,11 @@ bool FileExpertSource::plan_cache_complement(
             budgeted = true;   // ranks and packs to that room, as a --resident-budget-gib start does
         }
     }
+    // A derived multi-card budget leaves the stage loans on file, just like the primary cache's loans.
+    const bool file_loans = detail::file_backed_loans(synthesized_budget, peer_start);
+    if (!detail::make_cache_complement_plan(n_layers_, n_expert_, layer_strides, primary_gpu_pairs,
+                                            additional_gpu_pairs, offsets, bytes, err, plan_expert_strides,
+                                            file_loans ? &stage_loans : nullptr)) return false;
     if (budget_bytes > 0) {
         // CS-T: a RAM budget.  The complement's experts in `rank` order (the expert profile, hottest first) while
         // they fit, the rest left on the mapped files; clamped to what the RAM has room for.
@@ -249,7 +252,7 @@ bool FileExpertSource::plan_cache_complement(
     // On a peer start the derived roof keeps the experts and the places alone (complement_lend_room).
     const uint64_t lend_room =
         what_fits ? 0 : detail::complement_lend_room(synthesized_budget, peer_start, budget_bytes, bytes + spare_bytes);
-    if (synthesized_budget && peer_start && lend_from_slot >= 0 && !what_fits)
+    if (file_loans && lend_from_slot >= 0 && !what_fits)
         basalt::log::info("basalt", "FileExpertSource: no lend region in the page-locked complement: the experts run on "
                              "more than one card, so the complement and the swap places take the roof alone");
     if (lend_room > 0) {
@@ -527,8 +530,9 @@ bool FileExpertSource::plan_cache_complement(
                 load_plan.add(it);
             }
     }
+    const size_t additional = additional_gpu_pairs.size() + (file_loans ? stage_loans.size() : 0);
     pending_complement_ = PendingComplement{0, false, note, pin, pin_t0, alloc_s, read_bytes, lend, n_slots,
-                                            lend_from_slot, additional_gpu_pairs.size(), arena != nullptr && pin,
+                                            lend_from_slot, additional, arena != nullptr && pin,
                                             register_arena, std::move(bounds)};
     load_plan.after_reads([this](std::string&) {
         if (complement_shared_.valid() && complement_shared_.is_owner()) complement_shared_.mark_ready();

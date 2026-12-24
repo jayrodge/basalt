@@ -44,7 +44,8 @@ bool make_cache_complement_plan(
     const std::vector<std::pair<int32_t, int32_t>>& primary_gpu_pairs,
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs,
     std::vector<uint64_t>& offsets, uint64_t& bytes, std::string& err,
-    const std::vector<uint64_t>* expert_bytes) {
+    const std::vector<uint64_t>* expert_bytes,
+    const std::vector<std::pair<int32_t, int32_t>>* file_loans) {
     offsets.clear();
     bytes = 0;
     err.clear();
@@ -83,7 +84,8 @@ bool make_cache_complement_plan(
         return true;
     };
     if (!mark_pairs(primary_gpu_pairs, 1, "primary GPU") ||
-        !mark_pairs(additional_gpu_pairs, 2, "additional GPU")) return false;
+        !mark_pairs(additional_gpu_pairs, 2, "additional GPU") ||
+        (file_loans && !mark_pairs(*file_loans, 2, "stage loan"))) return false;
     for (uint64_t blob_bytes : layer_blob_bytes) {
         if (blob_bytes == 0) {
             err = "FileExpertSource: cache complement layer has zero-sized expert blobs";
@@ -180,8 +182,12 @@ uint64_t budget_lend_room(uint64_t budget_bytes, uint64_t complement_bytes) {
     return budget_bytes > 0 && budget_bytes >= complement_bytes ? budget_bytes : 0;
 }
 
+bool derive_pin_budget(bool pin, uint64_t budget_bytes, bool ranked) {
+    return pin && budget_bytes == 0 && ranked && (platform::kBoundHostRegistration || platform::gpu_memory_pages());
+}
+
 uint64_t complement_lend_room(bool derived_roof, bool peer_start, uint64_t budget_bytes, uint64_t complement_bytes) {
-    return derived_roof && peer_start ? 0 : budget_lend_room(budget_bytes, complement_bytes);
+    return file_backed_loans(derived_roof, peer_start) ? 0 : budget_lend_room(budget_bytes, complement_bytes);
 }
 
 uint64_t pinned_arena_roof(uint64_t room, uint64_t total_ram) {
