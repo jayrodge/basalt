@@ -2,6 +2,8 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "pool_floor_room.hpp"
+#include "../load/pin_plan.hpp"
 
 #include "basalt/core/host_plan.hpp"
 #include "basalt/core/loader.hpp"
@@ -11,7 +13,7 @@ namespace basalt::models::qwen4exp::serve {
 // the prompt path's loan with `live` slots: its chunk as large as fits, and the first slot it covers
 int32_t Engine::loan_plan(const PfPart& p, int64_t live, int64_t& chunk) {
     auto fits = [&](int64_t c) {
-        const int64_t k = part_slots(p, c);
+        const int64_t k = part_slots(p, c, live);
         return k > 0 && k + 128 <= live && !(o.prefill_auto && k * 100 > auto_lend_pct * live);
     };
     // auto: the largest chunk on the start-up's 256-token grid, so a few slots lent away cost a few tokens
@@ -23,7 +25,7 @@ int32_t Engine::loan_plan(const PfPart& p, int64_t live, int64_t& chunk) {
     }
     while (c > 256 && !fits(c)) c = std::max<int64_t>(256, c / 2 / 256 * 256);
     chunk = c;
-    return (int32_t) std::max<int64_t>(0, live - part_slots(p, c));
+    return (int32_t) std::max<int64_t>(0, live - part_slots(p, c, live));
 }
 
 void Engine::relend() {   // the prompt path's loans: each part's end of the slots left; one chunk for all of them
@@ -151,17 +153,17 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
             if (slot < quota_hi)
                 src.home_release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
     };
-    // what stays at least: the prompt path's smallest loan (256 tokens) and the 128 slots it must leave
-    const int64_t floor_slots = std::min<int64_t>(xcache.full_slots(),
-        128 + (pf_parts.empty() || pf_parts[0].first < 0 ? 0 : part_slots(pf_parts[0], 256)));
     std::string note;
     if ((int64_t) free_b < want_free) {
-        const int64_t floor_b = xcache.bytes_of(floor_slots);
-        int64_t keep = mapped - (want_free - (int64_t) free_b);
-        if (keep < floor_b) {
-            keep = floor_b;
-            note = " (the cache keeps its smallest size: the prompt path's buffers)";
-        }
+        // A shrink rounds its keep up. Select the segment boundary first, pricing the loan at the new tail.
+        const int64_t limit = mapped - (want_free - (int64_t) free_b);
+        const uint64_t need = pf_parts.empty() || pf_parts[0].first < 0 ? 0
+            : basalt::prefill::Prefill::bytes_needed(g, *pf_parts[0].ses, min_loan_chunk());
+        const int64_t keep = cache_cut(tail_of(xcache), limit, [&](int64_t live) {
+            const int64_t k = serve_loans::cache_slots_for(xcache, need, live);
+            return k <= generate::lend_slots_most(live, o.prefill_auto ? auto_lend_pct : 100);
+        });
+        if (keep > limit) note = " (the cache keeps its smallest size: the prompt path's buffers)";
         if (!home_given_up(xcache.slots_after_shrink(keep), e)) { e = "VRAM: " + e + " (nothing changed)"; return false; }
         // the homes are committed by now: whatever the shrink left or took is followed from the cache itself
         const bool shrunk = xcache.shrink(keep, e);

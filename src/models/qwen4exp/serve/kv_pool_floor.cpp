@@ -48,10 +48,6 @@ bool Engine::hold_pool_floor(std::string& e) {
         return floor_conv_cells(o.batch, kv_floor, u.max_cells, p, basalt::kernels::kVerifySegMaxT);
     };
     const auto free_room = [this](const KvSide& sd) { return read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom()); };
-    const auto tail_of = [](const basalt::core::ExpertCache& xc) {   // (a cache in one allocation gives nothing)
-        return CacheTail{xc.segmented() ? xc.mapped_bytes() : 0, [&xc](int64_t pos) { return xc.seg_start_below(pos); },
-                         [&xc](int64_t keep) { return xc.slots_after_shrink(keep); }};
-    };
     std::vector<basalt::core::KvFloorCard> cards;
     std::vector<uint64_t> have;   // each side's pages out now: the cells the start backed, part of the floor
     std::vector<int64_t> rooms;   // each side's free memory above the reserve and the headroom, read once: the refusal's

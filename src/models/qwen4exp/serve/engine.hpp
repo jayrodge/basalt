@@ -537,7 +537,7 @@ private:
     bool ov_active{};
     std::function<bool ()> ov_post{};   // what the overlapped read's thread does right after its last chunk
 
-    int64_t part_slots(const PfPart& p, int64_t c);
+    int64_t part_slots(const PfPart& p, int64_t c, int64_t live = -1);
     uint64_t part_bytes(const PfPart& p, int32_t first);
     int init_prompt_paths();
     bool split_region(PromptStage& st, int64_t cells, int64_t chunk, int64_t l0, int64_t l1, uint8_t*& w_at, uint8_t*& s_at, uint8_t*& b_at);

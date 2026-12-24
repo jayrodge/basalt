@@ -1,6 +1,7 @@
 // basalt/program/serve/loans.cpp - see loans.hpp.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "loans.hpp"
+#include "pool_floor_room.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -16,17 +17,12 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need) {
+int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need, int64_t live) {
     if (need == 0) return 0;
-    if (xc.slot_offsets() != nullptr) {   // sized slots: from the end until they hold `need`
-        if (xc.slots() <= 0 || xc.bytes() <= 0 || need > (uint64_t) xc.bytes()) return xc.slots() + 1;
-        int64_t k = 0;
-        while (k < xc.slots() &&
-               (uint64_t) (xc.bytes() - (int64_t) xc.slot_offsets()[xc.slots() - k]) < need) ++k;
-        return k;
-    }
+    if (live < 0) live = xc.slots();
+    if (xc.slot_offsets() != nullptr) return sized_loan_slots(xc, live, need);
     const int64_t blob = (int64_t) basalt::kernels::cpu::expert_layout().max_blob;
-    if (blob <= 0) return xc.slots() + 1;
+    if (blob <= 0) return live + 1;
     return (int64_t) ((need - 1) / (uint64_t) blob + 1);
 }
 

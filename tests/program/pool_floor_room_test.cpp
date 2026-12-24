@@ -79,6 +79,35 @@ int main() {
         CacheTail none{0, [](int64_t) { return (int64_t) -1; }, [](int64_t) { return (int64_t) 0; }};
         check(lowest_cut(none, 0) == 0 && pool_floor_room(7 * kG, 5 * kG, none, lowest_cut(none, 0)) == 12 * kG, "a cache in one allocation gives nothing");
     }
+    {   // a manual reserve is a ceiling on the bytes kept, including when the last segment is short
+        const FakeCache c(3, 64 * kMiB, 1);
+        const CacheTail t = c.tail();
+        const auto any = [](int64_t) { return true; };
+        check(cache_cut(t, t.mapped, any) == t.mapped, "already free");
+        check(cache_cut(t, t.mapped - 1, any) == 192 * kMiB, "return the short tail");
+        check(cache_cut(t, 128 * kMiB, any) == 128 * kMiB, "exact segment boundary");
+        check(cache_cut(t, 128 * kMiB - 1, any) == 64 * kMiB, "a partial segment must go");
+        const auto floor = [&](int64_t slots) { return slots >= c.slots_after(128 * kMiB); };
+        check(cache_cut(t, 128 * kMiB - 1, floor) == 128 * kMiB, "the prompt floor wins over the reserve");
+        check(cache_cut(t, -1, floor) == 128 * kMiB, "a reserve larger than the cache stops at the floor");
+    }
+    {   // the large slots at the end go first: the same loan then needs more of the smaller ones
+        struct Mixed {
+            int64_t bytes_of(int64_t n) const { return (n + std::max<int64_t>(0, n - 192)) * kMiB; }
+            int64_t slots_within(int64_t b) const {
+                return b <= 192 * kMiB ? b / kMiB : 192 + (b - 192 * kMiB) / (2 * kMiB);
+            }
+        } cache;
+        const FakeCache c(5, 64 * kMiB, 0);
+        auto t = c.tail();
+        t.slots_after = [&](int64_t cut) { return cache.slots_within(cut); };
+        const auto loan = [&](int64_t live) { return sized_loan_slots(cache, live, 128 * kMiB); };
+        check(loan(256) == 64 && loan(192) == 128 && loan(64) == 65, "loan follows the proposed end");
+        check(sized_loan_slots(cache, 256, 128 * kMiB - 1) == 64 &&
+              sized_loan_slots(cache, 256, 128 * kMiB + 1) == 65, "a partial slot is lent whole");
+        const auto fits = [&](int64_t live) { return live - loan(live) >= 128; };
+        check(cache_cut(t, 192 * kMiB, fits) == 256 * kMiB, "the new loan still leaves the required slots");
+    }
     {   // the room: the pages out, the free memory (signed) and the tail down to the cut
         const FakeCache c(2, 512 * kMiB, 100);
         const CacheTail t = c.tail();

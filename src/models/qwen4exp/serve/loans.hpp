@@ -16,8 +16,8 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-/// How many of `xc`'s slots `need` bytes take, measured from the end (sized slots) or in whole blobs.
-int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need);
+/// Slots for `need` bytes at the end of the live cache, or at a proposed end before a shrink.
+int64_t cache_slots_for(const basalt::core::ExpertCache& xc, uint64_t need, int64_t live = -1);
 
 /// The slots a prompt chunk of `cells` tokens needs from `xc`'s tail.
 int64_t lend_slots(const basalt::core::ExpertCache& xc, const basalt::core::ModelGeometry& g,

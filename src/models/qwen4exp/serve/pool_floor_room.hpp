@@ -36,17 +36,40 @@ inline int64_t floor_conv_cells(int batch, int64_t elastic, int64_t max_cells, i
 }
 
 /// The expert cache as a shrink sees it (core::ExpertCache's own figures): `mapped` bytes backed now, `start_below(pos)` the
-/// largest start of a mapped segment below `pos` (-1: none), `slots_after(keep)` the slots a shrink to `keep` bytes leaves.
+/// largest start of a mapped segment below `pos` (-1: none), `slots_after(cut)` the slots left at a segment boundary.
 struct CacheTail {
     int64_t mapped = 0;
     std::function<int64_t(int64_t)> start_below, slots_after;
 };
 
+template<class Cache>
+CacheTail tail_of(const Cache& xc) {
+    return {xc.segmented() ? xc.mapped_bytes() : 0, [&xc](int64_t pos) { return xc.seg_start_below(pos); },
+            [&xc](int64_t cut) { return xc.slots_within(cut); }};
+}
+
+/// Slots a prompt needs from the end of a sized cache after a cut. One past `live` means it cannot fit.
+template<class Cache>
+int64_t sized_loan_slots(const Cache& xc, int64_t live, uint64_t need) {
+    const int64_t end = xc.bytes_of(live);
+    return need > (uint64_t) end ? live + 1 : live - xc.slots_within(end - (int64_t) need);
+}
+
+/// Give back whole segments until at most `limit` bytes remain, keeping the slots a prompt still needs.
+template<class Fits>
+int64_t cache_cut(const CacheTail& c, int64_t limit, Fits fits) {
+    int64_t cut = c.mapped;
+    while (cut > limit) {
+        const int64_t next = c.start_below(cut);
+        if (next < 0 || !fits(c.slots_after(next))) break;
+        cut = next;
+    }
+    return cut;
+}
+
 /// The lowest start of a mapped segment a shrink may cut at with `floor` slots left; `mapped` when no segment may go.
 inline int64_t lowest_cut(const CacheTail& c, int64_t floor) {
-    int64_t cut = c.mapped;
-    for (int64_t s = c.start_below(cut); s >= 0 && c.slots_after(s) >= floor; s = c.start_below(cut)) cut = s;
-    return cut;
+    return cache_cut(c, 0, [floor](int64_t slots) { return slots >= floor; });
 }
 
 /// The room of a floor: the pages the card's sessions hold already (`out`), and what the card gives beyond them, its free
