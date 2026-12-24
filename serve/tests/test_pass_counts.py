@@ -2,6 +2,7 @@
 import threading
 import unittest
 
+from serve.protocol import InputStream
 from serve.service import Service
 from serve.tests.test_thinking_budget_dialects import ANSWER, QwenCase, TimedEngine
 
@@ -68,6 +69,19 @@ class PassCounts(unittest.TestCase):
         self.assertEqual(svc.history[-1]["hit_rate"], 0.833)
         t = self.complete(svc)
         self.assertEqual((t["draft_n"], t["draft_n_accepted"]), (16, 12))
+
+    def test_raw_decode_windows_reset_between_chunks_and_requests(self):
+        svc = self.service(dict(windows=1), dict(windows=2), dict(windows=1))
+        with InputStream() as stream:
+            stream.push([65])
+            stream.push([66])
+        cancel = threading.Event()
+        events = svc.run_stream(stream, 3, None, cancel)
+        timings = [x[1]["timings"] for kind, x in events if kind == "chunk"]
+        timings.append(list(svc.run_raw([67], 2, None, cancel))[-1][1]["timings"])
+        self.assertEqual([(t["decode_windows"], t["decode_window_tokens"]) for t in timings],
+                         [(1, 3), (2, 3), (1, 2)])
+        self.assertEqual([r["draft_len"] for r in svc.history], [3, 1.5, 2])
 
     def test_missing_counter_is_unknown_across_passes(self):
         for records in (({}, SECOND), (FIRST, {}), (dict(FIRST, hits=None, drafts_accepted=None), SECOND)):
