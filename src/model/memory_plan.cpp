@@ -131,7 +131,9 @@ TierFit plan_tier(const TierAsk& a) {
     f.base = h.main > 0 ? h.main : copies;
     if (h.main == 0 && f.base < a.top_k) return f;   // the tier refuses: not enough device memory
     // plan_ext: the slots beside the base arena and a short prompt's reserve, while experts are left to cache
-    const uint64_t taken = (uint64_t) f.base * f.one_each;
+    uint64_t taken = (uint64_t) f.base * f.one_each;
+    // Registration after open takes page tables for the RAM experts and their swap spare before plan_ext reads free memory.
+    if (a.pin_tables && f.ram > 0) taken += core::pin_mapping_bytes(((uint64_t) f.ram + 1) * f.one_each_ram);
     const bool ext_source = h.main == 0 || h.peer + h.ram + h.file > 0;
     const int64_t ext = f.base < a.n_expert && ext_source
                             ? core::policy::grow_slots(a.free > taken ? a.free - taken : 0, a.beside_homes + a.modules, a.vram_floor,

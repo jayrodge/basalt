@@ -679,6 +679,21 @@ int main() {
         t.host_available = 1ull << 40;
         t.free = 2000 * kMiB;
         CHECK(plan_tier(t).room == 15);   // the homes the card has room for (RAM holding every expert leaves it copies)
+        // plan_ext reads free memory after registering the RAM homes and one spare per layer.
+        TierAsk pinned = t;
+        pinned.beside_homes = 900 * kMiB;
+        pinned.resident_budget = 49 * 40 * kMiB;
+        CHECK(plan_tier(pinned).start == 25);
+        pinned.pin_tables = true;
+        const TierFit mapped = plan_tier(pinned);
+        CHECK(mapped.main == 15 && mapped.ram == 49 && mapped.base == 15 && mapped.start == 24);
+        pinned.free += 50 * 40 * kMiB / 512 - 1;
+        CHECK(plan_tier(pinned).start == 24);
+        ++pinned.free;
+        CHECK(plan_tier(pinned).start == 25);
+        pinned.free = t.free;
+        pinned.diag_tier_ram = 0;
+        CHECK(plan_tier(pinned).start == 25);   // no pinned experts, no spare
         t.per_off = 0;   // none: the homes alone beside their reserve
         CHECK(plan_tier(t).room == 25);
     }

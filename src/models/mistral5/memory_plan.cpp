@@ -445,6 +445,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.caches = r.caches;
     t.vram_floor = c.reserve;
     t.cap = req.expert_cache > 0 ? req.expert_cache / layers : -1;
+    t.pin_tables = ask.cards[0].pin_tables && req.gpus.mode == program::GpuMode::One && t.cap < 0;
     t.resident_budget = req.resident_budget;
     if (req.mmap_experts) t.diag_tier_ram = 0;
     platform::HostMemory hm;

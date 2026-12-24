@@ -20,6 +20,7 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
+#include "basalt/platform/system.hpp"
 #include "basalt/program/options.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
@@ -484,6 +485,7 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
         }
         r.free = free_b;
         r.total = total_b;
+        r.pin_tables = !basalt::platform::gpu_memory_pages() && !basalt::core::current_device_integrated();
         basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index));
         ask.cards.push_back(r);
     }

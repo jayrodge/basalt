@@ -32,6 +32,7 @@ struct CardRoom {
     uint64_t free = 0;       ///< cudaMemGetInfo once a context exists on it, with `reclaimed`
     uint64_t total = 0;
     uint64_t reclaimed = 0;  ///< of `free`: what processes the start replaces hold now (--plan-reclaim-mib)
+    bool pin_tables = false;   ///< registering host RAM takes page tables from the card's free memory
 };
 
 /// `bytes` more of the card counted free, up to its total.
@@ -162,6 +163,7 @@ struct TierAsk {
     uint64_t host_physical = 0;   ///< the RAM alone where host_available is bounded by the commit charge, else 0
     uint64_t cgroup_available = ~uint64_t{0}, cgroup_limit = ~uint64_t{0};
     uint64_t resident_budget = 0;   ///< byte cap for resident experts across all layers (0: automatic)
+    bool pin_tables = false;   ///< estimate the fixed-size RAM tier's mappings when growing the card's copies
     int profile_layers = 0;   ///< layers in the expert profile when it spans more than this tier
 
     /// Deduct allocations made before the tier reads free RAM. Its capacity calculation uses host_buffers separately.
