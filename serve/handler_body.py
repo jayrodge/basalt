@@ -239,7 +239,7 @@ def body_reading(shared):
                             raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
                         left = size
                         while left > 0:
-                            piece = self._read(min(left, 1 << 20))
+                            piece = self._readline(min(left, 1 << 20))
                             if not piece:
                                 raise BadBody(400, "the chunked request body ended early")
                             left -= len(piece)
@@ -259,7 +259,7 @@ def body_reading(shared):
                         raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
                     left = length
                     while left > 0:
-                        piece = self._read(min(left, 1 << 20))
+                        piece = self._readline(min(left, 1 << 20))
                         if not piece:
                             raise BadBody(400, "the request body ended before Content-Length bytes arrived")
                         left -= len(piece)

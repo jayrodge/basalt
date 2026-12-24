@@ -116,6 +116,38 @@ class StreamSession(unittest.TestCase):
         self.assertEqual([e["done"]["chunks"] for e in evs if "done" in e and "chunk" not in e], [2])
         self.assertTrue(done)
 
+    def _reply_before_second_prompt(self, chunked):
+        first = ndjson(REQUEST, {"prompt": "A"})
+        last = ndjson({"prompt": "B"})
+        size = len(first) + len(last)
+        framing = "Transfer-Encoding: chunked" if chunked else f"Content-Length: {size}"
+        head = (f"POST /v1/completions/stream HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                f"Content-Type: application/x-ndjson\r\n{framing}\r\n\r\n").encode()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock, sock.makefile("rb") as response:
+            # The producer waits for A's answer before sending B, even within a single HTTP chunk.
+            sock.sendall(head + (f"{size:x}\r\n".encode() if chunked else b"") + first)
+            self.assertIn(b" 200 ", response.readline())
+            pieces = []
+            for line in response:
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    if "done" in event:
+                        self.assertEqual(event["chunk"], 0)
+                        break
+                    pieces.append(event["text"])
+            self.assertEqual("".join(pieces), "one")
+            sock.sendall(last + (b"\r\n0\r\n\r\n" if chunked else b""))
+            events, _, done = self.events(response.read())
+            self.assertTrue(done)
+            self.assertEqual("".join(e["text"] for e in events if "text" in e), "two")
+            self.assertEqual(self.engine.requests[1][0], self.tok.encode("AoneB"))
+
+    def test_streams_inside_content_length(self):
+        self._reply_before_second_prompt(False)
+
+    def test_streams_inside_a_single_http_chunk(self):
+        self._reply_before_second_prompt(True)
+
     def test_the_session_runs_while_the_producer_still_sends(self):
         beat = service_stream.INPUT_BEAT_S
         service_stream.INPUT_BEAT_S = 0.05
