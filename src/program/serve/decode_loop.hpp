@@ -63,7 +63,8 @@ Flow Request::decode_loop(B& b) {
         bool from_sfx = false;
         int sfx_match = 0;
         if constexpr (kSpec) b.lookup_window(T, from_sfx, sfx_match);
-        if (ppl_forced) T = (int) std::min<int64_t>(T, ppl->end() - p);   // a lookup window ends at the base's last token too
+        if (ppl_forced)   // a lookup window must also stop at the reference or the request limit
+            T = (int) std::min<int64_t>({T, ppl->end() - p, max_new - produced_n});
         const bool timed_round = !first_window;
         const bool first_win = first_window;   // the gap warning's exclusion: the first window of this request (it is cleared below)
         const Clock::time_point round0 = Clock::now();
@@ -258,7 +259,8 @@ Flow Request::decode_loop(B& b) {
         const ReplyRows rr = reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr);
         const int keep = grammar_dead ? std::max(e0 + 1, rr.keep) : rr.keep;
         // the draft launches first; the commit, the adaptive round and the output go in its shadow
-        const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < max_new;
+        const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < max_new &&
+                                (!ppl_forced || p + keep < ppl->end());
         if constexpr (kSpec) b.note_draft_probs(from_sfx, n_neural);
         b.stamp_before_commit();
         if (!hold && !b.commit(keep, runtime_.err, 2)) {

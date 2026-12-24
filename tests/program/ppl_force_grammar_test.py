@@ -18,7 +18,7 @@ from ppl_gate import read_base
 
 
 def request(proc, prompt, count, keys):
-    """The request's picks, and the decode windows it took (DONE's last field)."""
+    """The request's picks, and its decode windows and the number of drafts offered."""
     proc.stdin.write(f"GEN {count} {keys} {','.join(map(str, prompt))}\n")
     proc.stdin.flush()
     tokens = []
@@ -26,7 +26,11 @@ def request(proc, prompt, count, keys):
         if line.startswith("T "):
             tokens.append(int(line.split()[1]))
         elif line.startswith("DONE"):
-            return tokens, int(line.split()[-1])
+            fields = line.split()
+            windows, accepted, offered = int(fields[16]), int(fields[6]), int(fields[7])
+            if "ppl_force=1" in keys.split() and accepted + windows != len(tokens):
+                raise RuntimeError(f"forced replay emitted {len(tokens)} tokens in {windows} windows with {accepted} accepts")
+            return tokens, windows, offered
         elif line.startswith("ERR"):
             raise RuntimeError(line.strip())
     raise RuntimeError("engine exited during request")
@@ -48,6 +52,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(mode="w+") as log:
         out = pathlib.Path(tmp) / "rows"
         proc = subprocess.Popen([engine, "--serve", "--model", model, "--grammar", "on", "--spec", "8",
+                                 "--suffix-draft", "0",
                                  "--ppl-base", base, "--ppl-out", str(out), *extra],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
         try:
@@ -63,7 +68,7 @@ def main():
             # Plain ppl: the reference text, the rows it scores, and the window width the timing modes are measured
             # against (ppl_t=3, every row scored and committed).
             before = rows(out)
-            got, plain_windows = request(proc, prompt, len(expected), "ppl=0")
+            got, plain_windows, _ = request(proc, prompt, len(expected), "ppl=0")
             if got != expected:
                 raise RuntimeError(f"plain ppl differs: {got!r} != {expected!r}")
             if rows(out) <= before:
@@ -71,7 +76,7 @@ def main():
 
             # ppl_score=0 forces the same tokens through the same windows and scores nothing.
             before = rows(out)
-            got, score_windows = request(proc, prompt, len(expected), "ppl=0 ppl_score=0")
+            got, score_windows, _ = request(proc, prompt, len(expected), "ppl=0 ppl_score=0")
             if got != expected:
                 raise RuntimeError(f"ppl_score=0 replay differs: {got!r} != {expected!r}")
             if rows(out) != before:
@@ -80,18 +85,16 @@ def main():
                 raise RuntimeError(f"ppl_score=0 changed the windows: {score_windows} != plain ppl's {plain_windows}")
 
             # ppl_force=1 drafts as decoding does and judges the drafts against the reference tokens: the rows stay
-            # unwritten, and the windows are the drafter's, not ppl_t's. On reference text an MTP drafter mostly
-            # misses, so a forced run needs MORE windows than plain ppl's fixed 3; a base whose text the drafter
-            # predicts well can reverse that, and needs another base rather than another expectation here.
+            # unwritten. Check the offers directly. A one-token loop with no drafts also takes more
+            # windows than the fixed-width replay. Disable prompt lookup so it cannot supply the drafts.
             before = rows(out)
-            got, forced_windows = request(proc, prompt, len(expected), "ppl=0 ppl_force=1")
+            got, forced_windows, offered = request(proc, prompt, len(expected), "ppl=0 ppl_force=1")
             if got != expected:
                 raise RuntimeError(f"forced replay differs: {got!r} != {expected!r}")
             if rows(out) != before:
                 raise RuntimeError("ppl_force=1 wrote rows")
-            if forced_windows <= plain_windows:
-                raise RuntimeError(f"ppl_force=1 did not draft: {forced_windows} windows, "
-                                   f"plain ppl's {plain_windows}; use a base its drafter does not predict")
+            if not offered:
+                raise RuntimeError(f"ppl_force=1 offered no drafts in {forced_windows} windows")
 
             # The replay is a timing mode: relaxed drafting and the grammar change nothing it writes.
             for keys in ("relax=0.01", grammar, f"relax=0.01 {grammar}"):
@@ -112,7 +115,7 @@ def main():
                 proc.terminate()
                 proc.wait(timeout=120)
     print(f"ppl_force_grammar_test: fixed reference preserved; {plain_windows} windows plain, "
-          f"{score_windows} ppl_score=0, {forced_windows} ppl_force=1; no rows from either timing mode")
+          f"{score_windows} ppl_score=0, {forced_windows} ppl_force=1 ({offered} drafts offered); no rows from either timing mode")
     return 0
 
 

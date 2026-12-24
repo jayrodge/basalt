@@ -196,7 +196,7 @@ void SessionRequest::window_timing(int T, int a, bool from_sfx, Clock::time_poin
 }
 
 void SessionRequest::observe_policy(bool from_sfx, bool from_grammar, int n_neural, int T, int a, int sfx_match, Clock::time_point round0) {
-    if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
+    if (ppl != nullptr && !req_ppl_force) return;   // fixed-width scoring has no draft decisions
     const basalt::model::ModelSession& s = rt_.session();
     const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count() - s.window_capture_ms();
     if (!from_grammar) rt_.policy->observe_round(drafter_before_ && !from_sfx, drafter_after_, T, a + 1, ms);

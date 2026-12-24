@@ -251,6 +251,9 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     solo_own_ = r.drawn_drafts;
     if (r.row_tokens != nullptr) std::copy(solo_out, solo_out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = solo_out[r.n_tokens - 1];
+    // A forced replay can keep a draft the verifier did not pick. The MTP consumes the kept input
+    // prefix shifted by one, and draft_begin supplies the last pick separately as the anchor.
+    if (mtp_on && !r.drawn_drafts && r.n_tokens > 1) std::copy(r.tokens + 1, r.tokens + r.n_tokens, solo_out);
     if (r.logits != nullptr && !ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};
     return {};
 }
