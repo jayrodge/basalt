@@ -10,6 +10,7 @@
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
+#include "models/qwen4exp/load/hc8_plan.hpp"
 #include "models/qwen4exp/load/late_bytes.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "models/qwen4exp/serve/pool_floor_room.hpp"
@@ -17,6 +18,7 @@
 
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 
 using namespace basalt;
@@ -80,6 +82,33 @@ static int64_t kept_ref(const core::ExpertCache::Segments& s, int64_t keep_bytes
 
 int main() {
     constexpr uint64_t gran = 2ull << 20, GiB = 1ull << 30;
+
+    // Flash-Next: nine down/up copies per 32 MiB chunk. The injections and the first draft pair
+    // share the last chunk, then the rest of the draft crosses into the next one.
+    {
+        const core::ModelGeometry flash;
+        std::set<std::string> matrices{"output_hc_down.weight", "output_hc_up.weight"}, injections;
+        for (int l = 0; l < flash.n_layers; ++l)
+            for (const char* part : {"hc_attn_", "hc_ffn_"}) {
+                const std::string prefix = "blk." + std::to_string(l) + "." + part;
+                matrices.insert(prefix + "down.weight");
+                matrices.insert(prefix + "up.weight");
+                injections.insert(prefix + "inject.weight");
+            }
+        generate::Hc8Plan hc(flash);
+        hc.target(injections, matrices);
+        check(hc.bytes == (704ull << 20), "HC8 target holds 22 chunks");
+        hc.draft("hyper_connection_mixer.input_mix_weight_down.weight");
+        hc.draft("hyper_connection_mixer.input_mix_weight_up.weight");
+        check(hc.bytes == (704ull << 20), "the draft reuses spare space in the target's chunk");
+        for (const std::string part : {"attn_hyper_connection.", "mlp_hyper_connection."}) {
+            hc.draft(part + "block_inject_weight.weight");
+            hc.draft(part + "input_mix_weight_down.weight");
+            hc.draft(part + "input_mix_weight_up.weight");
+        }
+        hc.finish_draft();
+        check(hc.bytes == (736ull << 20), "the complete MTP layer takes a 23rd chunk");
+    }
 
     // ---- the segments: 1 GiB ones up to the elastic tail, granules over it, every byte once, in order
     const uint64_t want = 17ull * GiB + (3ull << 20) + 5;

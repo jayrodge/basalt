@@ -26,6 +26,7 @@
 #include "basalt/program/flag_rules.hpp"
 #include "context.hpp"
 #include "basalt/models/qwen4exp/adapters.hpp"
+#include "hc8_plan.hpp"
 #include "late_bytes.hpp"
 #include "peer_deal.hpp"
 #include "peer_keep.hpp"
@@ -348,9 +349,7 @@ struct PlanPack {
     generate::ProfileCache cache;
     std::vector<int64_t> profile_blobs;
     std::vector<uint64_t> peer_slots;   // the peer tier sizes a slot by layer, in the same profile order
-    std::set<std::string> names;
-    core::FileRange hc_fp8;
-    uint64_t arena = 0, native = 0;
+    uint64_t arena = 0, native = 0, hc = 0;
     DenseI8 i8;
     int64_t n_vocab = 0;
     core::NativeHead::Form head_form;
@@ -424,22 +423,25 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
     // block drafter less the codebooks it keeps in host memory
     const core::PackFiles pack = core::PackFiles::from(k.srcs);
     const std::vector<std::string> shards = {path};
-    std::set<std::string> skip;
-    generate::for_each_index_name(pack.index, [&](const std::string& n) { k.names.insert(n); });
+    std::set<std::string> names, skip;
+    generate::for_each_index_name(pack.index, [&](const std::string& n) { names.insert(n); });
     // the hyper-connection matrices: a pack's FP8 copies are their only form (read at load); without them one card holds
     // the down/up matrices only as 8-bit copies (layer_plan)
-    k.hc_fp8 = k.mf.range("hc_fp8");
-    const bool hc8_copies = kernels::hc8_only() && k.hc_fp8.bytes == 0 && !split;
-    if (hc8_copies)
-        for (const std::string& n : k.names)
+    const uint64_t fp8 = k.mf.range("hc_fp8").bytes;
+    const bool hc8_copies = kernels::hc8_only() && !fp8 && !split;
+    generate::Hc8Plan hc8(g);
+    if (hc8_copies) {
+        for (const std::string& n : names)
             if ((n.rfind("blk.", 0) == 0 && (n.ends_with(".hc_attn_down.weight") || n.ends_with(".hc_attn_up.weight") ||
                                              n.ends_with(".hc_ffn_down.weight") || n.ends_with(".hc_ffn_up.weight"))) ||
                 n == "output_hc_down.weight" || n == "output_hc_up.weight")
                 skip.insert(n);
+        hc8.target(names, skip);
+    }
     if (!generate::arena_skip(shards, meta, pack, skip, err) || !core::WeightTable::pool_bytes(pack, k.arena, err, &skip) ||
         !core::NativeDense::plan_bytes(shards, true, 0, -1, k.native, err))
         return refuse(err);
-    if (!k.i8.open(meta.get("dense_i8"), k.names, err)) return refuse(err);
+    if (!k.i8.open(meta.get("dense_i8"), names, err)) return refuse(err);
     const core::Json* et = tensors ? tensors->get("token_embd.weight") : nullptr;
     const core::Json* es = et ? et->get("shape") : nullptr;
     if (!es || es->items.size() != 2) return refuse("token_embd.weight has no shape");
@@ -458,6 +460,17 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
     if (k.has_mtp) k.draft = core::MtpDrafter::draft_geometry(core::MtpFiles::from(k.srcs), g);
     const bool mtp_on = k.has_mtp && o.plan_spec >= 2;
     if (mtp_on && !split && !core::MtpDrafter::plan_bytes(core::MtpFiles::from(k.srcs), k.draft, k.mtp_layer, err)) return refuse(err);
+    if (hc8_copies) {
+        if (mtp_on) {
+            if (!generate::for_each_index_name(k.srcs.mtp_dense_index, [&](const std::string& n) { hc8.draft(n); }))
+                return refuse("cannot read the draft layer's dense index");
+            hc8.finish_draft();
+        }
+        k.hc = hc8.bytes;
+    } else {
+        k.hc = fp8 ? core::cuda_malloc_bytes(fp8)
+                   : core::Verifier::hc8_plan_bytes([&](const std::string& n) { return names.count(n) > 0; }, g);
+    }
     if (o.serve && k.dflash2)
         k.draft_bind = core::Dflash2Drafter::bind_bytes(k.dc, k.srcs.mtp_draft_vocab, g.n_embd, sessions, k.head_form, k.n_vocab);
     else if (mtp_on)
@@ -562,8 +575,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.weights += adapters.dense + (split ? 0 : adapters.experts);
     c.weights += core::cuda_malloc_bytes(k.arena) + core::cuda_malloc_bytes(k.native);
     c.weights += core::cuda_malloc_bytes(k.i8.bytes(0, g.n_layers, true));
-    c.weights += k.hc_fp8.bytes > 0 ? core::cuda_malloc_bytes(k.hc_fp8.bytes)
-                                    : core::Verifier::hc8_plan_bytes([&](const std::string& n) { return k.names.count(n) > 0; }, g);
+    c.weights += k.hc;
     const uint64_t embd = tensor_bytes(tensors, "token_embd.weight");
     const int64_t n_vocab = k.n_vocab;
     c.weights += core::cuda_malloc_bytes(embd / (uint64_t) n_vocab * (uint64_t) std::min<int64_t>(core::NativeEmbed::kHotRows, n_vocab));
