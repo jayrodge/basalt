@@ -629,9 +629,10 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
     }
     if (from_files) {
         result = mapped_blob(layer, expert);
-        if (result != nullptr)
+        if (result != nullptr) {
             file_read_bytes_.fetch_add(bytes, std::memory_order_relaxed);
-        if (complement_ready_ && result != nullptr) file_reads_.fetch_add(1, std::memory_order_relaxed);
+            file_reads_.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     if (result != nullptr) ++reads_;
     return result;

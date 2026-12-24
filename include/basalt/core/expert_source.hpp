@@ -420,8 +420,8 @@ public:
     void set_complement_all_devices(bool all_devices) { complement_all_devices_ = all_devices; }
     /// Debug: whether `bytes` equal the expert's bytes in the model files.
     bool equals_file(int64_t layer, int64_t expert, const uint8_t* bytes) const;
-    /// With the compact copy ready: blobs read from the mapped file since (what the plain mmap mode may read from
-    /// the SSD).  0 in a steady resident mode; lend-region experts that did not fit the RAM count here.
+    /// Successful blob lookups served from the mapped file since open, including plain mmap and misses in
+    /// the resident copy. The OS may serve the bytes from its page cache.
     int64_t file_reads() const { return file_reads_.load(std::memory_order_relaxed); }
     /// CS-T per-tier counters: blobs served from the RAM copy, and the bytes read from the mapped files (the blobs
     /// `file_reads` counts, plus the prompt path's copies of them).

@@ -139,7 +139,7 @@ void test_native_variable_layout() {
     require(source.blob(-1, 0) == nullptr && source.blob(0, -1) == nullptr &&
                 source.blob(layers, 0) == nullptr && source.blob(0, experts) == nullptr,
             "native bounds check accepted an invalid layer or expert");
-    require(source.reads() == 4, "invalid native lookups changed the read count");
+    require(source.reads() == 4 && source.file_reads() == 4 && source.ram_reads() == 0, "wrong plain mmap lookup counts");
 
     const int32_t advised[] = {0, 1, 2};
     source.advise_cpu(0, advised, 3);
@@ -149,7 +149,7 @@ void test_native_variable_layout() {
     opened = source.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err);
     require(opened, "source failed to reopen after size errors: " + err);
     const uint8_t* reopened = source.blob(1, 0);
-    require(reopened && source.reads() == 1 && reopened[0] == 'c', "reopened native source kept stale state");
+    require(reopened && reopened[0] == 'c' && source.reads() == 1 && source.file_reads() == 1, "stale reads after reopen");
     source.advise_cpu(1, advised, 3);
     source.close();
 }
