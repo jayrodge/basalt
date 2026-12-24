@@ -550,6 +550,15 @@ int main() {
         f = plan_tier(t);
         CHECK(f.main == 38 && f.ram == 26 && f.file == 0);
         CHECK(f.base == 38 && f.start == 38 + (4096 - 38 * 40 - 1024 - 512) / 40);
+        // A tier covering part of its profile shares the capacity but sees all live RAM.
+        TierAsk profile = t;
+        profile.host_total = 10400 * kMiB;   // 102 places after the spare, just enough for 64 experts and 38 homes
+        profile.host_available = 9000 * kMiB;
+        CHECK(plan_tier(profile).main == 0);
+        profile.profile_layers = 11;
+        CHECK(plan_tier(profile).main == 38);
+        profile.host_total = 11440 * kMiB;   // capacity now suffices, and the tier still sees all the live RAM
+        CHECK(plan_tier(profile).main == 0);
         t.host_available = 4096 * kMiB + 400 * kMiB;   // RAM for a few places past the reserve: the rest in the file
         f = plan_tier(t);
         CHECK(f.main == 38 && f.ram + f.file == 26 && f.file > 0);

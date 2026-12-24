@@ -378,6 +378,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
             p.why = "mistral5: " + e;
         } else {
             d.bytes += draft_head_bytes(g, ids.size());
+            if (!ids.empty()) p.host.pinned += kDraftCtxRows * sizeof(int32_t);
         }
     }
     if (const TensorRef* t = read.pack.find("token_embd")) p.host.pinned += t->bytes;
@@ -418,6 +419,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 
     model::TierAsk t;
     for (const ExpertLayer& e : experts) t.blob.push_back(e.blob_bytes);
+    if (g.mtp_layers > 0 && layers == g.n_moe) t.profile_layers = g.n_moe + 1;   // open_tier keeps the drafter in the profile
     t.n_expert = g.n_expert;
     t.top_k = g.n_used;
     t.copies = r.copies;
@@ -439,12 +441,17 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     }
     const uint64_t phys = platform::total_physical_memory();
     t.host_total = hm.capacity(phys).shared_room(true);
-    t.host_buffers = p.host.pinned;
+    // The tier reads live RAM after these buffers are pinned. open_tier leaves the capacity reading unchanged.
+    const int rows = sz.batch_rows ? sz.batch_rows : sz.verify_rows;
+    p.host.pinned += (uint64_t) rows * g.n_used * g.n_latent * sizeof(float);
+    t.host_available -= std::min(t.host_available, p.host.pinned);
+    t.host_physical -= std::min(t.host_physical, p.host.pinned);
+    if (t.cgroup_available != ~uint64_t{0}) t.cgroup_available -= std::min(t.cgroup_available, p.host.pinned);
     t.ram_reserve = platform::ram_reserve();
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;
-    core::PeerExperts::set_capacity((sz.batch_rows ? sz.batch_rows : sz.verify_rows) * g.n_used);   // a second card takes a whole window's pairs in one launch
+    core::PeerExperts::set_capacity(rows * g.n_used);   // a second card takes a whole window's pairs in one launch
     peers.keep = core::PeerExperts::device_overhead_bytes(g.n_latent, g.n_ff_exp) + kContextBytes;
     peers.reserve = (uint64_t) req.peer_reserve_mib << 20;
     for (size_t i = 0; i < req.peer_reserves_mib.size(); ++i) peers.reserves.push_back((uint64_t) std::max(req.peer_reserves_mib[i], 0) << 20);

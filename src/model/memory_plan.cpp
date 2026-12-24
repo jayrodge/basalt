@@ -102,7 +102,8 @@ TierFit plan_tier(const TierAsk& a) {
     total_hm.cgroup_limit = a.cgroup_limit;
     total_hm.available = total_hm.pinnable = std::min(a.host_total, a.cgroup_limit);
     const uint64_t whole = core::ram_tier_room(total_hm, a.ram_reserve, true, a.host_buffers + plan_extra);
-    const uint64_t cap_places = whole / f.one_each_ram;
+    const uint64_t slice = core::policy::split_ram_share(whole, (int) a.blob.size(), a.profile_layers);
+    const uint64_t cap_places = slice / f.one_each_ram;
     const int ram_cap = (int) std::min<uint64_t>(cap_places > 0 ? cap_places - 1 : 0, 1u << 20);
     core::policy::Homes h = core::policy::plan_homes(a.n_expert, main_homes, a.peer_slots, ram_slots(), ram_cap);
     if (h.file > 0) {   // experts read from the file: the OS file cache keeps its floor beside the reserve
