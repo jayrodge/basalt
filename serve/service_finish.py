@@ -99,7 +99,13 @@ class ServiceFinish:
                         arrived: float, admitted: float | None = None, kv_refused: str | None = None):
         """Settle a finished request before the next one sets its status. Call with status_lock held. `admitted`: when
         the engine began reading its prompt (None: it never did); `kv_refused`: "admit" or "grow" when the KV pool had
-        no room for it. An "admit" refusal never read its prompt, so it has no queue time."""
+        no room for it. Only a refusal before the first read leaves no prompt tokens or queue time."""
+        fresh = getattr(self.engine, "last", None)
+        has_done = fresh is not None and fresh is not before
+        # A continuation can be refused after an earlier pass produced tokens or a DONE.
+        unread = kv_refused == "admit" and not n and not has_done
+        if unread:
+            last, admitted = {}, None
         if reused0 is not None and last.get("reused") is not None:
             last["reused"] = reused0
             if prompt_ms0 is not None:
@@ -110,7 +116,7 @@ class ServiceFinish:
         routed = last["lookups"] + (last.get("offloaded") or 0) if last.get("lookups") is not None else 0
         pcie_share = round(last["offloaded"] / routed, 3) if last.get("offloaded") is not None and routed else None
         ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
-        seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
+        seen = 0 if unread else prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
         account = self.accounting
         account.requests_done += 1
         for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
@@ -129,7 +135,7 @@ class ServiceFinish:
             duration_s=now_done - arrived,
             decode_ms=last.get("decode_ms"), output_tokens=n,
             drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"),
-            queue_s=admitted - arrived if admitted is not None and kv_refused != "admit" else None,
+            queue_s=admitted - arrived if admitted is not None else None,
             kv_refused=kv_refused,
         )
         windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
@@ -148,8 +154,7 @@ class ServiceFinish:
             "draft_len": round(dl, 2) if dl is not None else None})
         self._note_best(self.history[-1])
         timings = None
-        fresh = getattr(self.engine, "last", None)
-        if fresh is not None and fresh is not before:      # a DONE line arrived for this request
+        if has_done:
             timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
             self.last_timings = dict(timings, at=int(time.time())) if timings else None
         self.last_request_at = time.time()

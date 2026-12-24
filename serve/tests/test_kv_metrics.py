@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from serve.engine.errors import EngineError, KvRoomRefused
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.engine.process_lines import PreemptClock
@@ -88,6 +89,34 @@ class Units(unittest.TestCase):
         self.assertEqual(sample(text, 'basalt_kv_refused_total{model_name="M",reason="admit"}'), 1)
         self.assertEqual(sample(text, 'basalt_kv_refused_total{model_name="M",reason="grow"}'), 1)
         self.assertEqual(len(re.findall(r"^basalt_kv_refused_total\{", text, re.M)), 2)
+
+    def test_kv_refusal_counts_only_prompts_the_engine_read(self):
+        tok = ByteTokenizer()
+        tpl = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
+        ids = tok.encode("hello")
+        for raw in (False, True):
+            for reason in ("admit", "grow"):
+                with self.subTest(raw=raw, reason=reason):
+                    engine = MockEngine(tok, "ok", kv_room=lambda _: reason)
+                    svc = Service(engine, tok, tpl)
+                    cancel = threading.Event()
+                    run = svc.run_raw(ids, 16, {}, cancel) if raw else svc.run(ids, False, [], 16, {}, cancel)
+                    with self.assertRaises(KvRoomRefused if reason == "admit" else EngineError):
+                        list(run)
+                    seen = 0 if reason == "admit" else len(ids)
+                    self.assertEqual(svc.history[-1]["prompt_tokens"], seen)
+                    self.assertEqual(svc.totals["prompt"], seen)
+                    self.assertEqual(svc.prom.kv_refused[reason], 1)
+
+        # An immediate end while thinking triggers a second pass. Only the continuation is refused.
+        rooms = iter([None, "admit"])
+        engine = MockEngine(tok, "", kv_room=lambda _: next(rooms))
+        svc = Service(engine, tok, tpl)
+        with self.assertRaises(KvRoomRefused):
+            list(svc.run(ids, True, [], 16, {}, threading.Event()))
+        self.assertEqual(len(engine.requests), 2)
+        self.assertEqual(svc.totals["prompt"], len(ids))
+        self.assertEqual(svc.prom.queue.count, 1)
 
     def test_both_refusal_reasons_read_zero_before_any(self):
         text = render_prometheus([entry()])
