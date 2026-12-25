@@ -15,7 +15,9 @@ Flow SessionRequest::admit_room() {
     const int64_t want = std::min<int64_t>(n + cap, runtime_.o.max_context);
     const bool batch = runtime_.admit_slot >= 0;
     mark_first_phase(FirstTokenTiming::Other);
-    const basalt::model::Result r = batch ? rt_.pool_admit(b, want) : rt_.pool_back(b, want, b != 0);
+    // A deferred admission has checked the live conversation, other slots and both parked tiers.
+    const bool cold = !room_admitted_ && resume == 0 && slot_source < 0 && parked.tokens == 0 && !from_disk && !own_partial;
+    const basalt::model::Result r = batch ? rt_.pool_admit(b, want, cold) : rt_.pool_back(b, want, b != 0);
     mark_first_phase(FirstTokenTiming::Kv);
     if (r.ok()) {
         runtime_.admit_backed = want;

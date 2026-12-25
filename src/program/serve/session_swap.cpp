@@ -63,7 +63,7 @@ bool SessionRuntime::swap_in(int b) {
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     const int64_t want = std::min<int64_t>(sl.p + s.max_window(), o.max_context);
     // idle conversations leave VRAM for it first (pool_back), as for any running slot
-    if (const basalt::model::Result backed = pool_back(b, want, true, /*force_yield=*/true); backed.status == basalt::model::Status::Refused) {
+    if (const basalt::model::Result backed = pool_back(b, want, true, Back::Resume); backed.status == basalt::model::Status::Refused) {
         // the pool could not back it: say why (once a second a slot) so a stall can be told from a spin
         const double now = busy_now();
         double& said = bs[(size_t) b].resume_said;

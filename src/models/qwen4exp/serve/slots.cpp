@@ -450,6 +450,33 @@ uint64_t Engine::slot_room_wanted(int b, int64_t positions) {
     return want;
 }
 
+// Two large cold reads can each afford a full prompt loan, but together leave room for only a fraction of one.
+// Give up a recent conversation only if its private KV alone changes that choice. Price the mapped segments the
+// grow would keep and the slots at their new end, since the experts need not all have the same width.
+bool Engine::slot_prompt_park_wanted(int b, int64_t positions, int freed_b) {
+    if (kv_floor <= 0 || o.kv_floor != 0 || !stages.empty() || !xcache.segmented() || pf_parts.size() != 1 ||
+        pf_parts[0].first < 0 || !pf_parts[0].lent.empty() || b == freed_b || positions <= o.short_read) return false;
+    const int64_t chunk = read_cap();
+    if (chunk <= 256 || positions < kReadCells || trims_due()) return false;
+    const auto& u = slot_state(b);
+    const int64_t need = cells_needed(u, positions);
+    if (need - basalt::core::session_kv_cells(u) < std::max<int64_t>(kReadCells, 2 * chunk)) return false;
+    const int64_t freed = (int64_t) basalt::core::session_kv_reclaimable_bytes(slot_state(freed_b), 0);
+    if (freed == 0) return false;
+    const int64_t add = kv_fresh_bytes(kv_side(0), u, slot_cells(u, positions));
+    int64_t room = read_kv_vram_room(0, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom());
+    // The first back on a slot brings its drafter rings before any of the cells (df_rings).
+    if (df_on && !dflash2.has_rings(b)) {
+        const uint64_t gran = std::max<uint64_t>(basalt::core::vmm::granularity(), 1);
+        room -= (int64_t) ((dflash2.ring_set_bytes() + gran - 1) / gran * gran);
+    }
+    const CacheTail tail{xcache.mapped_bytes(), [this](int64_t pos) { return xcache.seg_start_below(pos); },
+                         [this](int64_t keep) { return xcache.slots_after_shrink(keep); }};
+    return prompt_park_recovers_chunk(tail, add, room, freed, chunk, split_ready ? split_chunk_max : 0,
+        o.prefill_auto ? auto_lend_pct : 100, [this](int64_t n) { return xcache.bytes_of(n); },
+        [this](int64_t count) { return basalt::prefill::Prefill::bytes_needed(g, *pf_parts[0].ses, count); });
+}
+
 int64_t Engine::room_above_reserve(int side) const {
     return std::max<int64_t>(0, read_kv_vram_room(side, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom()));
 }

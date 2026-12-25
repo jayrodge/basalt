@@ -44,7 +44,8 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
   - `tensor` is refused.
 - **Elastic KV:** with `--max-context` above 32,768 (and not with `--kv-resident` or `--vram-elastic`), each session
   backs its first 32,768 cells at start. More cells come from the expert cache when a request needs them, and go back when it does
-  not. On a layer split each card does this for its own layers' cells. The split elastic KV is measured on Qwen4-35B-A3B only. Flash-Next runs the same code and is not measured. An idle conversation's KV moves to RAM after 15 s. The startup line `elastic KV: ...` shows the figures, and
+  not. On a layer split each card does this for its own layers' cells. The split elastic KV is measured on Qwen4-35B-A3B only. Flash-Next runs the same code and is not measured. An idle conversation normally keeps its KV for 15 s of other work
+  unless a [long cold read needs the room](#long-prompts). The startup line `elastic KV: ...` shows the figures, and
   `elastic KV: about N cells fit in the S sessions ...` gives the ceiling: the cells all sessions can hold before the expert
   cache reaches the slots a prompt chunk needs, past which a request is refused. The cells come from the VRAM free above the
   reserve (with slots, above the window graphs' room too), then from the expert cache's tail. The server's `kv` line states
@@ -60,6 +61,11 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
   from RAM, or the cards run in `gpu-mode peer` or a layer split, it is 65,536 (16,384 for experts under 1.5 MiB), since every
   chunk streams the experts again. What the expert cache can lend a chunk can lower it. The CPU computes 0.6 of the prompt
   experts that stream (`--prefill-cpu-share`).
+- Two unrelated long prompts in different slots can each fit in VRAM yet leave too little expert cache for the usual
+  prompt chunk. With the default elastic pool on one card or in peer mode, a cold prompt in a fresh slot can move one
+  recent idle conversation to the conversation cache before backing its own KV. This applies when no other request runs,
+  keeping the idle KV would leave less than half a chunk, and moving it would restore a full chunk. If the cache cannot
+  keep the conversation, it stays in VRAM unless the request cannot fit at all.
 - A fresh part of 64 tokens or fewer goes through decode windows (`--short-read`).
 - With `gpu-mode peer`, a long prompt is read as a pipeline over the cards ([GPUs](../configuration/gpus.md#peer-mode)).
 - Prompts beside decoding slots: [running](../running.md#prompts-beside-decoding-slots).

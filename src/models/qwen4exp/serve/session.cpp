@@ -691,6 +691,11 @@ std::vector<Session::CardKv> Session::kv_unmapped_by_card() const { return e_.kv
 
 uint64_t Session::kv_room_wanted(int64_t positions) { return e_.slot_room_wanted(b_, positions); }
 
+bool Session::prompt_park_wanted(int64_t positions, const ModelSession& freed) {
+    const auto* other = dynamic_cast<const Session*>(&freed);
+    return other && &other->e_ == &e_ && e_.slot_prompt_park_wanted(b_, positions, other->b_);
+}
+
 uint64_t Session::prompt_room_wanted(int64_t tokens) { return e_.read_room_wanted(tokens); }
 
 void Session::kv_room_take() { e_.room_take(); }

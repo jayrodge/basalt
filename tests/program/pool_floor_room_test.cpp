@@ -133,6 +133,25 @@ int main() {
             check(basalt::core::kv_floor_refusal(n, card).empty() && !basalt::core::kv_floor_refusal(n + 1, card).empty(),
                   "the count starts, the next is refused");
         }
+    {   // 128 one-MiB slots stay put, then 1024 two-MiB slots can be lent. A full chunk takes the entire loan.
+        const FakeCache c(0, 0, 64 + 1024);
+        CacheTail t = c.tail();
+        t.slots_after = [](int64_t keep) {
+            return std::min<int64_t>(keep / kMiB, 128) + std::max<int64_t>(0, keep - 128 * kMiB) / kG;
+        };
+        const auto bytes = [](int64_t n) { return (n + std::max<int64_t>(0, n - 128)) * kMiB; };
+        const auto need = [](int64_t tokens) { return (uint64_t) tokens * (64 << 10); };
+        const int64_t add = 513 * kG;
+        auto park = [&](int64_t room, int64_t freed, int64_t pct = 100, int64_t split_cap = 0) {
+            return prompt_park_recovers_chunk(t, add, room, freed, 32768, split_cap, pct, bytes, need);
+        };
+        check(park(0, add), "511 slots cannot lend half a chunk, parking recovers the full 1024");
+        check(!park(0, add, 100, 8192), "the remaining loan already fits the peer's shorter chunk");
+        check(!park(0, add - 1), "one byte short costs a whole segment and misses the full loan");
+        check(!park(kG, add), "an exact half chunk without parking keeps the idle conversation");
+        check(!park(-1, add), "the idle conversation also has to make up the shortfall under reserve");
+        check(park(0, add, 90) && !park(0, add, 85), "the automatic lend limit still applies after parking");
+    }
     // the pool's headroom for the batch windows' graphs: only beside slots that run batch kernels
     check(pool_graph_headroom(true, true) == kGraphHeadroom && pool_graph_headroom(false, true) == 0 && pool_graph_headroom(true, false) == 0,
           "the graph headroom stands beside batch slots alone");

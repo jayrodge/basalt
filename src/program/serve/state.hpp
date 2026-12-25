@@ -684,7 +684,8 @@ public:
     // cache's slots, and an idle engine moves it out to regrow the cache.  It goes to the RAM tier outside its
     // budget when RAM admits it, else it stays only on the disk tier when that holds it, else in VRAM; its next
     // turn reads it back like any parked conversation.  Before a prompt is refused for want of VRAM, any idle
-    // conversation goes.
+    // conversation goes. A cold read alone may ask for one recent conversation sooner to keep its prompt chunk
+    // (pool_yield). The same storage checks apply.
     static constexpr double kParkAfterBusy = 15.0;
     static constexpr int kExpireCheckMs = 30000;   // how often a quiet engine looks for expired conversations
     /// the solo session's conversation while a request works in another slot (that request's, moved out of `live`)

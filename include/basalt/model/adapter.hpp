@@ -569,6 +569,9 @@ public:
     /// grow would send back; 0 when none. While it is above 0, idle conversations leave VRAM before the session backs
     /// them (kv_back): cached KV gives way to experts.
     virtual uint64_t kv_room_wanted(int64_t positions) { (void) positions; return 0; }
+    /// A cold batch admission with no other request running. Would giving back this idle session's KV prevent
+    /// a large cut to the prompt chunk? The server may then offer it to the conversation cache before its usual age.
+    virtual bool prompt_park_wanted(int64_t, const ModelSession&) { return false; }
     /// The device bytes a prompt read of `tokens` tokens wants beyond what the cards have free for buffers of its own; 0
     /// when none. Without them the read borrows from the experts (and gives them back after it), so while it is above 0
     /// idle conversations leave VRAM before the read starts, as for kv_room_wanted.

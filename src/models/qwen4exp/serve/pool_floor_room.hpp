@@ -7,6 +7,8 @@
 // room has a cut that frees its pages, which is what lets the count a refusal names start. Nothing here reads engine state.
 #pragma once
 
+#include "../load/pin_plan.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -61,6 +63,24 @@ inline uint64_t pool_floor_room(uint64_t out, int64_t free_room, const CacheTail
 inline int64_t pool_floor_cut(const CacheTail& c, int64_t lack, int64_t free_room) {
     if (lack <= std::max<int64_t>(0, free_room)) return c.mapped;
     return c.start_below(c.mapped - (lack - free_room) + 1);
+}
+
+/// Would parking one recent conversation turn a loan below half the current prompt chunk into a full one?
+/// Count the slots at the projected cut, then price the loan from that end: the slots may have different widths.
+template <class SlotBytes, class PromptBytes>
+bool prompt_park_recovers_chunk(const CacheTail& c, int64_t add, int64_t room, int64_t freed, int64_t chunk,
+                                int64_t split_cap, int64_t pct, SlotBytes bytes_of, PromptBytes bytes_needed) {
+    auto fits = [&](int64_t available, int64_t count) {
+        const int64_t keep = pool_floor_cut(c, add, available);
+        if (keep < 0) return false;
+        const int64_t live = c.slots_after(keep);
+        const int64_t lend = generate::lend_slots_most(live, pct);
+        return lend > 0 && (uint64_t) (bytes_of(live) - bytes_of(live - lend)) >= bytes_needed(count);
+    };
+    // A peer can already cap the read. Require a gain even at that cap, and a full loan if the split declines.
+    const int64_t cap = split_cap > 0 ? std::min(chunk, split_cap) : chunk;
+    const int64_t half = std::max<int64_t>(256, cap / 2 / 256 * 256);
+    return !fits(room, half) && fits(room + freed, chunk);
 }
 
 }  // namespace basalt::models::qwen4exp::serve

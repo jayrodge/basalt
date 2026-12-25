@@ -316,14 +316,14 @@ bool SessionRuntime::release_partials(int b) {
 /// Slot `b`'s session backs `positions` positions; while the experts want room back (pool_yield) or the pool is short,
 /// idle conversations (other than b's, the solo one only with `solo`) leave VRAM, a short pool taking first the cells a
 /// read that gave way has not reached (pool_trim_partials). Refused when none is left to go; an error when a window
-/// beside one's write failed (pool_park). `force_yield`: a preempted slot resumes (it needs the cells, not the experts'
+/// beside one's write failed (pool_park). `Back::Resume`: a preempted slot resumes (it needs the cells, not the experts'
 /// room): if the pool already backs it no idle conversation moves; otherwise eligible idle conversations leave one at a
 /// time, stopping as soon as the back fits, before the short path offers every idle conversation.
-basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool solo, bool force_yield) {
+basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool solo, Back mode) {
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     bool failed = false;
     basalt::model::Result r;
-    if (force_yield) {
+    if (mode == Back::Resume) {
         r = s.kv_back(positions);
         if (r.status != basalt::model::Status::Refused) return r;
         const double now = busy_now();
@@ -348,7 +348,7 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
             basalt::log::info("basalt serve", "KV pool: %d idle conversation%s left VRAM for a resume (%s)", parked,
                               parked == 1 ? "" : "s", s.kv_pool_line().c_str());
     } else {
-        const bool yielded = pool_yield(b, positions, solo, failed);
+        const bool yielded = pool_yield(b, positions, solo, failed, mode == Back::Cold);
         if (failed) return {basalt::model::Status::Error, kBesideFailed};
         r = s.kv_back(positions);
         if (r.ok() && yielded) s.kv_room_take();
@@ -382,9 +382,10 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
 /// is left to take, but not before it asked preempt_for: one starved slot must not park every longer admission in BWAIT.
 /// With no slot running, whose end would give room back, the reads that gave way (to this very request, it may be) leave
 /// VRAM like idle conversations: waiting for one could have two of them wait for each other.
-basalt::model::Result SessionRuntime::pool_admit(int b, int64_t positions) {
+basalt::model::Result SessionRuntime::pool_admit(int b, int64_t positions, bool cold) {
     basalt::model::Result r{basalt::model::Status::Refused, "running slots wait for room"};
-    if (pool_waiting() == 0) r = pool_back(b, positions, b != 0);
+    // Moving even one idle conversation would stall the other slots' decode windows.
+    if (pool_waiting() == 0) r = pool_back(b, positions, b != 0, cold && !batch_running() ? Back::Cold : Back::Normal);
     if (r.status == basalt::model::Status::Refused) r = preempt_for(b, positions, r);
     if (r.status == basalt::model::Status::Refused && !batch_running() && release_partials(b)) r = pool_back(b, positions, b != 0);
     return r;
@@ -396,23 +397,33 @@ basalt::model::Result SessionRuntime::pool_admit(int b, int64_t positions) {
 /// yield), since its next turn would read it all again, and is not offered again in that idle spell (park_refused).
 /// True when one left: the experts then take the room the back leaves. `failed`: a window beside a write failed
 /// (pool_park), and no other conversation leaves.
-bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& failed) {
+bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& failed, bool cold) {
     // An idle conversation keeps its KV until the work beside it has run kParkAfterBusy seconds (state.hpp): until then
     // the cells a back needs come from the expert cache, a few slots against moving the conversation out and back at its
     // next turn (both stall the running slot, and each move halves the expert cache for a moment). Past that time it goes
-    // before the expert cache, as the design says; one no tier keeps stays (pool_park's yield).
+    // before the expert cache. A large cold read with no other request running can ask for one recent conversation
+    // sooner if keeping it would cut the prompt chunk. In both cases a conversation no tier keeps stays in VRAM.
     const double now = busy_now();
-    std::vector<std::pair<double, int>> idle;
-    for (const auto& it : pool_idle(b, solo))
-        if (now - it.first >= kParkAfterBusy || idle_expired(it.second)) idle.push_back(it);
-    if (idle.empty()) return false;
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     int parked = 0;
-    for (const auto& it : idle) {
-        if (s.kv_room_wanted(positions) == 0) break;
-        if (park_refused(it.second) && !idle_expired(it.second)) continue;
+    for (const auto& it : pool_idle(b, solo)) {
+        const bool expired = idle_expired(it.second);
+        if (!expired && park_refused(it.second)) continue;
+        const bool recent = !expired && now - it.first < kParkAfterBusy;
+        if (recent) {
+            if (!cold) continue;
+            // A soft yield must not discard a recent conversation below the user's storage minimum.
+            const auto& ids = it.second >= 0 ? bs[(size_t) it.second].ids : live;
+            if ((int64_t) ids.size() < o.conversation_cache_min_tokens) continue;
+            if (!s.prompt_park_wanted(positions, slot_session(std::max(it.second, 0))) || halted()) continue;
+        } else if (s.kv_room_wanted(positions) == 0) {
+            break;
+        }
         bool beside_failed = false;
-        if (pool_park(it.second, true, &beside_failed, b)) ++parked;
+        if (pool_park(it.second, true, &beside_failed, b)) {
+            ++parked;
+            if (recent) cold = false;   // at most one early park, even if the room reading lags
+        }
         failed = beside_failed;
         if (failed) break;
     }

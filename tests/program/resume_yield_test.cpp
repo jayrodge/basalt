@@ -1,4 +1,5 @@
-// tests/program/resume_yield_test.cpp - a preempted slot's resume offer (CPU only): pool_back's force-yield parks no
+// tests/program/resume_yield_test.cpp - a cold admission can offer one recent conversation to the cache before backing
+// its prompt. A preempted slot's resume offer (CPU only): pool_back's force-yield parks no
 // idle conversation when the pool already backs the positions, parks eligible idle conversations one at a time until
 // the back fits, next_batch_window offers the pool to a younger swapped slot even when an older one cannot fit, and a
 // swapped slot that cannot resume ends its request with `room` after its grace instead of spinning silently. A drained
@@ -26,6 +27,10 @@ struct Shared {
     int kv_back_calls = 0;
     int room_take_calls = 0;
     int parks_needed = 0;
+    int parks_at_back = -1;
+    int prompt_offers = 0;
+    const basalt::model::ModelSession* prompt_victim = nullptr;
+    bool stop_at_back = false;
     int small_limit = 0;   // >0: kv_back fits only up to this many positions
     std::vector<int> restore_calls;
 };
@@ -39,6 +44,8 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     basalt::model::Result kv_back(int64_t positions) override {
         ++sh->kv_back_calls;
+        sh->parks_at_back = sh->parks;
+        if (sh->stop_at_back) return {basalt::model::Status::Error, "test seam: stop at admission"};
         if (sh->small_limit > 0)
             return positions <= sh->small_limit ? basalt::model::Result{}
                                                 : basalt::model::Result{basalt::model::Status::Refused, "no room"};
@@ -48,7 +55,24 @@ struct FakeSession final : basalt::model::ModelSession {
     void kv_trim(int64_t positions) override {
         if (positions == 0) ++sh->parks;
     }
+    size_t cells_bytes(int64_t positions) const override { return (size_t) positions * 2; }
+    bool prompt_park_wanted(int64_t positions, const ModelSession& freed) override {
+        ++sh->prompt_offers;
+        return positions > 0 && &freed == sh->prompt_victim;
+    }
     void kv_room_take() override { ++sh->room_take_calls; }
+    basalt::model::Result running_state(int64_t, bool, basalt::core::RunningState& out) override {
+        out.head = {(uint8_t) (slot + 1)};   // identify the saved slot without device regions
+        return {};
+    }
+    basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override {
+        kv.resize(1);
+        kv[0].cells = positions;
+        kv[0].heads = kv[0].head_dim = kv[0].page_size = 1;
+        kv[0].k.resize((size_t) positions, 3);
+        kv[0].v.resize((size_t) positions, 4);
+        return {};
+    }
     basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>&, int64_t) override {
         sh->restore_calls.push_back(slot);
         return {basalt::model::Status::Error, "test seam: stop before the device copy"};
@@ -57,6 +81,7 @@ struct FakeSession final : basalt::model::ModelSession {
 
 struct FakeModel final : basalt::model::LoadedModel {
     basalt::model::ModelDesc d{};
+    FakeModel() { d.n_vocab = 32; }
     const basalt::model::ModelDesc& desc() const override { return d; }
     basalt::model::Result plan(const basalt::model::LoadRequest&, basalt::core::LoadPlan&,
                                std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
@@ -97,6 +122,16 @@ struct Harness {
         sl.idle_wall = Clock::now() - std::chrono::seconds(20);
     }
 
+    void recent(int b) {
+        idle(b);
+        opts.conversation_idle_seconds = 0;
+        opts.conversation_cache_min_tokens = 2;
+        opts.conversation_cache_min_free_mib = 0;
+        opts.conversation_cache_prefault_mib = 0;
+        rt->bs[(size_t) b].idle_busy = rt->busy_now();
+        rt->conversations.emplace(1 << 20, 2);
+    }
+
     void swapped(int b, int64_t p) {
         Runtime::BSlot& sl = rt->bs[(size_t) b];
         sl.active = true;
@@ -107,12 +142,107 @@ struct Harness {
     }
 };
 
+void test_cold_admission_respects_grace_without_pressure() {
+    Harness h(2);
+    h.recent(0);
+    CHECK(h.rt->pool_admit(1, 100, /*cold=*/true).ok());
+    CHECK(h.sh->kv_back_calls == 1 && h.sh->parks == 0);
+    CHECK(h.rt->bs[0].cached && h.sh->room_take_calls == 0);
+}
+
+void test_cold_admission_parks_before_the_first_successful_back() {
+    Harness h(3);
+    h.recent(0);
+    h.recent(1);
+    h.rt->set_active(2);
+    h.sh->prompt_victim = &h.rt->slot_session(0);
+    CHECK(h.rt->pool_admit(2, 100, /*cold=*/true).ok());
+    CHECK(h.rt->active_slot() == 2 && h.rt->bs[1].cached && h.sh->prompt_offers == 1);
+    CHECK(h.sh->kv_back_calls == 1 && h.sh->parks_at_back == 1);
+    CHECK(!h.rt->bs[0].cached && h.sh->room_take_calls == 1);
+    CHECK(h.rt->conversations->slot_size() == 1);
+    if (h.rt->conversations->slot_size() == 1) {
+        const auto parked = h.rt->conversations->take(0);
+        CHECK((parked.live.ids == std::vector<int32_t>{1, 2}));
+        CHECK(parked.live.state_a.size() == 1 && parked.live.state_a.data()[0] == 1);
+        CHECK(parked.kv.size() == 1 && parked.kv[0].cells == 2);
+    }
+}
+
+void test_cold_admission_keeps_a_refused_conversation() {
+    Harness h(2);
+    h.recent(0);
+    h.sh->prompt_victim = &h.rt->slot_session(0);
+    h.rt->conversations.emplace(1, 1);   // even the token IDs exceed this budget
+    CHECK(h.rt->pool_admit(1, 100, /*cold=*/true).ok());
+    CHECK(h.rt->park_refused(0));
+    CHECK(h.sh->kv_back_calls == 1 && h.sh->parks == 0 && h.sh->room_take_calls == 0);
+    CHECK(h.rt->bs[0].cached && (h.rt->bs[0].ids == std::vector<int32_t>{1, 2}));
+}
+
+void test_cancelled_cold_admission_keeps_a_recent_conversation() {
+    for (bool eof : {false, true}) {
+        Harness h(2);
+        h.recent(0);
+        h.sh->prompt_victim = &h.rt->slot_session(0);
+        h.rt->stop_req = !eof;
+        h.rt->stdin_lost = eof;
+        h.rt->pool_admit(1, 100, /*cold=*/true);
+        CHECK(h.rt->bs[0].cached && h.sh->parks == 0);
+        CHECK(h.rt->conversations->slot_size() == 0);
+    }
+}
+
+void test_cold_admission_never_drops_a_recent_short_conversation() {
+    Harness h(2);
+    h.recent(0);
+    h.opts.conversation_cache_min_tokens = 3;
+    h.sh->prompt_victim = &h.rt->slot_session(0);
+    CHECK(h.rt->pool_admit(1, 100, /*cold=*/true).ok());
+    CHECK(h.rt->bs[0].cached && h.sh->parks == 0 && h.sh->kv_back_calls == 1);
+    CHECK(h.rt->conversations->slot_size() == 0);
+}
+
+void test_cold_admission_preserves_grace_while_another_slot_runs() {
+    Harness h(3);
+    h.recent(0);
+    h.rt->bs[2].active = true;
+    h.sh->prompt_victim = &h.rt->slot_session(0);
+    CHECK(h.rt->pool_admit(1, 100, /*cold=*/true).ok());
+    CHECK(h.rt->bs[0].cached && h.sh->parks == 0 && h.sh->kv_back_calls == 1);
+    CHECK(h.rt->bs[2].active && !h.rt->bs[2].swapped);
+}
+
+void test_only_cold_deferred_prompts_offer_recent_slots() {
+    enum class Source { None, Ram, Checkpoint };
+    for (Source source : {Source::None, Source::Ram, Source::Checkpoint}) {
+        Harness h(2);
+        h.recent(0);
+        h.sh->prompt_victim = &h.rt->slot_session(0);
+        h.sh->stop_at_back = true;
+        h.opts.prompt_cache = 4;
+        h.rt->policy.emplace(1, 0.03, false, false);
+        h.rt->in_lines.emplace_back(source == Source::Checkpoint ? "BGEN 1 1 1,2,5" : "BGEN 1 1 3,4,5");
+        if (source == Source::Checkpoint) h.rt->bs[0].checks.emplace_back().ids = {1, 2};
+        if (source == Source::Ram) {
+            basalt::core::SavedConversation image;
+            image.live.ids = {3, 4};
+            h.rt->conversations->put_slot(std::move(image), 2);
+        }
+        CHECK(h.rt->dispatch() == Flow::error);   // stop at kv_back, before the read
+        CHECK(h.sh->kv_back_calls == 1);
+        CHECK(h.sh->prompt_offers == (source == Source::None ? 1 : 0));
+        CHECK(h.rt->bs[0].cached == (source != Source::None));
+        if (source == Source::Checkpoint) CHECK(!h.sh->restore_calls.empty());
+    }
+}
+
 void test_force_yield_no_idle_when_the_back_already_fits() {
     Harness h(3);
     h.idle(1);
     h.idle(2);
     h.sh->parks_needed = 0;
-    const auto r = h.rt->pool_back(0, 100, true, /*force_yield=*/true);
+    const auto r = h.rt->pool_back(0, 100, true, SessionRuntime::Back::Resume);
     CHECK(r.ok());
     CHECK(h.sh->kv_back_calls == 1);
     CHECK(h.sh->parks == 0);
@@ -126,7 +256,7 @@ void test_force_yield_parks_one_when_one_is_enough() {
     h.idle(2);
     h.rt->bs[2].idle_busy = -10.0;   // slot 1 is the older idle conversation
     h.sh->parks_needed = 1;
-    const auto r = h.rt->pool_back(0, 100, true, /*force_yield=*/true);
+    const auto r = h.rt->pool_back(0, 100, true, SessionRuntime::Back::Resume);
     CHECK(r.ok());
     CHECK(h.sh->parks == 1);
     CHECK(h.sh->kv_back_calls == 2);
@@ -140,7 +270,7 @@ void test_force_yield_parks_two_when_two_are_needed() {
     h.idle(1);
     h.idle(2);
     h.sh->parks_needed = 2;
-    const auto r = h.rt->pool_back(0, 100, true, /*force_yield=*/true);
+    const auto r = h.rt->pool_back(0, 100, true, SessionRuntime::Back::Resume);
     CHECK(r.ok());
     CHECK(h.sh->parks == 2);
     CHECK(h.sh->kv_back_calls == 3);
@@ -153,7 +283,7 @@ void test_normal_back_does_not_force_idle_when_experts_want_no_room() {
     h.idle(1);
     h.idle(2);
     h.sh->parks_needed = 0;   // kv_back fits; FakeSession::kv_room_wanted stays 0
-    const auto r = h.rt->pool_back(0, 100, true, /*force_yield=*/false);
+    const auto r = h.rt->pool_back(0, 100, true);
     CHECK(r.ok());
     CHECK(h.sh->parks == 0);
     CHECK(h.sh->kv_back_calls == 1);
@@ -250,6 +380,13 @@ void test_release_inside_the_grace_offers_the_swapped_slots_again() {
 }  // namespace
 
 int main() {
+    test_cold_admission_respects_grace_without_pressure();
+    test_cold_admission_parks_before_the_first_successful_back();
+    test_cold_admission_keeps_a_refused_conversation();
+    test_cancelled_cold_admission_keeps_a_recent_conversation();
+    test_cold_admission_never_drops_a_recent_short_conversation();
+    test_cold_admission_preserves_grace_while_another_slot_runs();
+    test_only_cold_deferred_prompts_offer_recent_slots();
     test_force_yield_no_idle_when_the_back_already_fits();
     test_force_yield_parks_one_when_one_is_enough();
     test_force_yield_parks_two_when_two_are_needed();
