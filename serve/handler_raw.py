@@ -11,7 +11,7 @@ from serve.api.grammar import GBNF_MAX_GROUP_DEPTH, REQUEST_KEY as GRAMMAR_KEY, 
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
 from serve.frontend import anthropic_to_messages, media_of
-from serve.api.openai import checked_n, finish_reason
+from serve.api.openai import checked_n, checked_stream_options, finish_reason
 from serve.api.structured import anthropic_format, check_format
 from serve.prompt import CTX_SLACK, PromptText, primed
 from serve.protocol import InputStream, StreamingInput
@@ -167,6 +167,7 @@ class RawRoutes:
         if not isinstance(prompt, str):
             raise ValueError("prompt: a string or a list of strings")
         checked_n(req)                                # and an n other than 1, as in _openai
+        include_usage = checked_stream_options(req)
         suffix = req.get("suffix")
         if suffix is not None and not isinstance(suffix, str):
             raise ValueError("suffix: a string")
@@ -208,6 +209,10 @@ class RawRoutes:
                 elif kind == "done":
                     yield None, (x, "".join(text))
 
+        def usage(done):
+            return {"prompt_tokens": done["prompt_tokens"], "completion_tokens": done["completion_tokens"],
+                    "total_tokens": done["prompt_tokens"] + done["completion_tokens"]}
+
         def chunk(text_piece, finish=None):
             return {"id": self.live.id, "object": "text_completion.chunk", "created": int(time.time()),
                     "model": self.svc.model,
@@ -227,8 +232,7 @@ class RawRoutes:
                    "model": self.svc.model,
                    "choices": [{"index": 0, "text": body_text, "finish_reason": finish_reason(d["finish"]),
                                 "stop_reason": stop_hit}],
-                   "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
-                             "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}}
+                   "usage": usage(d)}
             return self._json(200, out)
         stream_gen = primed(pieces(), prompt_text)
         self._sse()
@@ -243,9 +247,11 @@ class RawRoutes:
                     d, full = done
                     last = chunk(head + tail, finish=finish_reason(d["finish"]))
                     last["choices"][0]["stop_reason"] = d.get("stop_sequence")
-                    last["usage"] = {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
-                                     "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}
+                    last["usage"] = None if include_usage else usage(d)
                     self.wfile.write(b"data: " + json.dumps(last).encode() + b"\n\n")
+                    if include_usage:
+                        counts = {**last, "choices": [], "usage": usage(d)}
+                        self.wfile.write(b"data: " + json.dumps(counts).encode() + b"\n\n")
                     self.wfile.write(b"data: [DONE]\n\n")
                 else:
                     self.wfile.write(b": keep-alive\n\n")

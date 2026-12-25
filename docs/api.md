@@ -37,6 +37,9 @@ check that both pages still render.
   kept for the session, so the prompt prefix survives midnight. An explicit `chat_template_kwargs.current_date`
   wins and becomes the pin; a request with no session identity uses the current date each render.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
+- On `/v1/completions` and `/v1/chat/completions`, set `"stream_options": {"include_usage": true}` with
+  `"stream": true` to get token counts in a separate chunk with `"choices": []` just before `[DONE]`.
+  Otherwise the finish chunk carries the counts.
 - `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request
   object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally
   with `"sampling"` overrides or a `"max_tokens"` cap). The body is read as it arrives - chunked or by

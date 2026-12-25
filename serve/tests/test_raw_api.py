@@ -126,9 +126,10 @@ class Completions(RawApi):
                 status, _ = self.post("/v1/completions", json.loads(json.dumps({"prompt": "x", "max_tokens": 4, **body})))
                 self.assertEqual(status, 400)
 
-    def test_a_bad_stop_or_max_tokens_is_a_400_streamed_or_not(self):
+    def test_bad_stop_token_limit_or_stream_options_are_a_400_streamed_or_not(self):
         bad = ({"stop": ["a", "b", "c", "d", "e"]}, {"stop": ["a", 1]}, {"max_tokens": [1]}, {"max_tokens": True},
-               {"max_tokens": 1.5}, {"max_tokens": "3"}, {"max_tokens": -5})
+               {"max_tokens": 1.5}, {"max_tokens": "3"}, {"max_tokens": -5}, {"stream_options": []},
+               {"stream_options": {"include_usage": 1}})
         for body in bad:
             for stream in (False, True):
                 with self.subTest(body=body, stream=stream):
@@ -180,7 +181,26 @@ class Completions(RawApi):
         self.assertTrue(all(c["object"] == "text_completion.chunk" and c["choices"][0]["index"] == 0 for c in chunks))
         self.assertEqual([c["choices"][0]["finish_reason"] for c in chunks[:-1]], [None] * (len(chunks) - 1))
         self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+        self.assertGreater(chunks[-1]["usage"]["total_tokens"], 0)
         self.assertEqual("".join(c["choices"][0]["text"] for c in chunks), SCRIPT)
+
+    def test_include_usage_moves_the_counts_to_a_final_chunk(self):
+        req = {"prompt": "x", "max_tokens": 3, "echo": True, "suffix": "!"}
+        for enabled in (True, False):
+            with self.subTest(include_usage=enabled):
+                options = {"include_usage": enabled}
+                status, reply = self.completion(**req, stream_options=options)
+                self.assertEqual(status, 200)
+                events = self.events("/v1/completions", {**req, "stream": True, "stream_options": options})
+                self.assertEqual(events.pop(), "[DONE]")
+                self.assertEqual(events[-1]["usage"], reply["usage"])
+                if enabled:
+                    counts = events.pop()
+                    self.assertEqual(counts["choices"], [])
+                    self.assertEqual(counts["id"], events[-1]["id"])
+                    self.assertIsNone(events[-1]["usage"])
+                self.assertEqual(events[-1]["choices"][0]["finish_reason"], "length")
+                self.assertEqual("".join(c["choices"][0]["text"] for c in events), reply["choices"][0]["text"])
 
     def test_the_stream_stops_at_a_stop_string(self):
         events = self.events("/v1/completions", {"prompt": "Tell me a story.", "max_tokens": 256, "stream": True,
