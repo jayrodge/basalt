@@ -176,6 +176,24 @@ class GiveWayCancel(unittest.TestCase):
                 command, = [x for x in self.sent if x.startswith("BGEN ")]
                 self.assertEqual(" more=1" in command, bool(waiting or (incoming and not busy)))
 
+    def test_cancel_while_waiting_for_control_skips_admission(self):
+        e = self.engine([True, False], 1, None)
+        del e._take_control  # use the real wait loop
+        cancel = threading.Event()
+
+        def acquire(timeout):
+            cancel.set()  # the client leaves before the previous read releases control
+            return True
+
+        e.ctl = mock.Mock()
+        e.ctl.acquire.side_effect = acquire
+        stamps = {}
+        list(e.generate_batched([1, 2], 4, {}, cancel, stamps=stamps))
+        self.assertEqual(self.sent, ["PFREE 1"])
+        self.assertNotIn("admitted", stamps)
+        e.ctl.release.assert_called_once_with()
+        self.assertEqual((e.waiting, e.wait_lens, e.admitting, e.ctl_epoch), (0, [], 0, 0))
+
     def test_a_given_way_read_that_is_cancelled_clears_its_yield(self):
         """The read gave way, the client left: `_yielded` is cleared, so the next admission is its own."""
         e = self.engine([True, False], 1, (1, 40))

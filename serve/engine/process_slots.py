@@ -225,6 +225,9 @@ class EngineSlots:
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
                         behind = shorter() or gave_way()
+                    if cancel.is_set():  # the client may have left while waiting for control
+                        self.ctl.release()
+                        return False
                     if self.alive() and not getattr(self, "starting", False) and not behind:
                         acquired = True
                         break
