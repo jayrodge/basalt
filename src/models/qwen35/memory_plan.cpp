@@ -92,6 +92,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.kv = ask.kv;
     p.context = ask.context;
     p.longest = longest;
+    // Each attention layer streams its cells once per slot, whichever card holds the layer.
+    p.host.pinned += (uint64_t) o.sessions * dense::session_host_bytes(g, o.max_context, o.kv_format(), o.kv_resident);
     if (split) {
         plan_split_memory(ask, gg, g, o, bd, p);
         return;
@@ -148,8 +150,6 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.kv_per_token = dense::position_bytes(g, o);
     c.kv_full = full_s + (o.drafter == dense::Drafter::Block ? dense::block_session_bytes(g, bd) : 0);
     c.kv = o.kv_pool ? 0 : (uint64_t) o.sessions * full_s;   // the pool maps a conversation's pages as it grows
-    if (const uint64_t host_b = dense::session_host_bytes(g, o.max_context, o.kv_format(), o.kv_resident))
-        p.host.pinned += (uint64_t) o.sessions * host_b;
     // plan_load's check: the sessions against what the weights leave, past the reserve and a margin
     const uint64_t loaded = c.weights, after_weights = c.free > loaded ? c.free - loaded : 0;
     c.weights += copies;

@@ -12,6 +12,7 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/memory_plan.hpp"
 #include "models/qwen35/adapter.hpp"
 
 #include <cuda_runtime.h>
@@ -117,6 +118,30 @@ basalt::model::GpuCards n_cards(int n) {
         c.cards.push_back(k);
     }
     return c;
+}
+
+// The split changes which card serves each attention layer. Each layer still streams its own cells once per slot.
+void streamed_kv_plan(const model::ModelAdapter& a, const std::string& pack) {
+    model::MemoryAsk ask;
+    ask.req.paths = {pack};
+    ask.context = 32768;
+    ask.kv = "int8";
+    ask.req.sessions = 2;
+    ask.req.gpus = n_cards(2);
+    constexpr uint64_t room = 32ull << 30;
+    ask.cards = {{0, 0, room, room}, {1, 1, room, room}};
+    for (auto& card : ask.req.gpus.cards) card.free = room;
+    const auto pinned = [&](int64_t resident) {
+        ask.req.kv_resident = resident;
+        model::MemoryPlan p;
+        a.plan_memory(ask, p);
+        if (p.cards.size() != 2 || !p.why.empty()) die("two-card KV plan", p.reason + p.why);
+        return p.host.pinned;
+    };
+    // The 27B has 16 attention layers, each with 1,024 int8 values and 16 fp16 scales for each of K and V.
+    constexpr int64_t resident = 8192;
+    const uint64_t streamed = (uint64_t) ask.req.sessions * 16 * (ask.context - resident) * 2 * (1024 + 16 * 2);
+    check(pinned(resident) == pinned(ask.context) + streamed, "split plan counts streamed KV in pinned RAM");
 }
 
 // CUDA devices 0 and 1 in `mode`, a split's cut given (0: from the shares)
@@ -318,6 +343,7 @@ int main(int argc, char** argv) {
     std::string err;
     if (!file.open(pack, err) || !file.load_meta(err) || !file.register_gguf_view(err)) die(pack.c_str(), err);
     const std::unique_ptr<model::ModelAdapter> a = models::qwen35::make_adapter();
+    streamed_kv_plan(*a, pack);
     const bool one_card = std::getenv("BASALT_QWEN35_NO_ONE_CARD") == nullptr;
     if (one_card) {
         compare(*a, pack, {0, true, false, 8200}, {56, 48, 44});

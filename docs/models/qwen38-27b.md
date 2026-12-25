@@ -168,7 +168,8 @@ Three or more cards (up to eight) each hold one band; the residual is handed fro
   several slots, checkpoints and parked conversations.
 - **Prompts:** chunks run as a pipeline, the second card reading a chunk's later layers while the main card reads the next chunk's
   first layers. With the MTP drafter (no block drafter in the pack) a prompt runs chunk by chunk.
-- **`--kv-resident`** applies on both cards: each keeps the first N positions of its attention layers in VRAM.
+- **`--kv-resident N`** keeps the first N positions of each attention layer on its card. With N above zero,
+  `--gpu-plan` counts the remaining positions across all slots and cards in `memory.host.pinned` and `memory.host.total`.
 
 What a split costs per window on an RTX 5090 (400 W) with an RTX 5060 Ti (180 W), PCIe x8 without GPU-to-GPU access, conversation,
 cold, three runs each: about 0.37 ms per layer the 5060 Ti runs. ms per window, `--spec 0` / drafted (`--spec 16`):
