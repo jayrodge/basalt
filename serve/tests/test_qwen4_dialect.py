@@ -263,14 +263,15 @@ class QuotedMarkupTest(unittest.TestCase):
 
         for mark, tag in TAG_OF.items():
             escaped = json.dumps(mark)[1:-1]
-            # Raw PUA mark in ASCII-otherwise and CJK text.
+            # Raw mark in ASCII-otherwise and CJK text.
             self.assertEqual(_as_text(f"a{mark}b"), f"a{tag}b")
             self.assertEqual(_as_text(f"中文{mark}结束"), f"中文{tag}结束")
-            # JSON-escaped mark inside an ASCII string and inside a non-ASCII string.
-            self.assertEqual(_as_text(f'prefix {escaped} suffix'), f"prefix {tag} suffix")
-            self.assertEqual(_as_text(f"中文 {escaped} 结束"), f"中文 {tag} 结束")
+            # The escape is ordinary text outside a JSON fragment.
+            self.assertEqual(_as_text(escaped), escaped)
+            self.assertEqual(_as_text(f'prefix {escaped} suffix', json_fragment=True), f"prefix {tag} suffix")
+            self.assertEqual(_as_text(f"中文 {escaped} 结束", json_fragment=True), f"中文 {tag} 结束")
             # Both raw and JSON-escaped marks in the same string.
-            self.assertEqual(_as_text(f"{mark}|{escaped}|中文"), f"{tag}|{tag}|中文")
+            self.assertEqual(_as_text(f"{mark}|{escaped}|中文", json_fragment=True), f"{tag}|{tag}|中文")
 
         # Nested dicts and lists (including empty containers) preserve structure and replace keys and values.
         raw_think, esc_call = MARK["<think>"], json.dumps(MARK["<tool_call>"])[1:-1]
@@ -279,7 +280,7 @@ class QuotedMarkupTest(unittest.TestCase):
             "empty": {},
         }
         self.assertEqual(_as_text(nested), {
-            "k_<think>": ["v_<tool_call>", {"inner": "中文<think><tool_call>", "n": 7}, []],
+            "k_<think>": [f"v_{esc_call}", {"inner": f"中文<think>{esc_call}", "n": 7}, []],
             "empty": {},
         })
 
@@ -297,6 +298,19 @@ class QuotedMarkupTest(unittest.TestCase):
         calls = [e.call for e in evs if e.kind == "tool_call"]
         self.assertEqual(json.loads(streamed), {"body": "see <think> here"})
         self.assertEqual([(c.name, c.arguments) for c in calls], [("write", {"body": "see <think> here"})])
+
+    def test_streamed_argument_keeps_unicode_pairs_and_literal_escapes(self):
+        tools = [{"name": "write", "parameters": {"type": "object", "properties": {"body": {"type": "string"}}}}]
+        # Each non-BMP character's JSON escape ends in a low surrogate.
+        value = "\U00010000\U00010001\U00010002\U00010003\U000f0e01" + r"\udc00\udb83\ude01"
+        raw = (MARK["<tool_call>"] + "\n<function=write>\n<parameter=body>\n" + value + MARK["<think>"]
+               + "\n</parameter>\n</function>\n" + MARK["</tool_call>"])
+        for step in (1, 3, len(raw)):
+            p = Qwen4().parser(False, tools)
+            evs = [e for i in range(0, len(raw), step) for e in p.feed(raw[i:i + step])] + p.finish()
+            streamed = "".join(e.text for e in evs if e.kind == "tool_args")
+            self.assertEqual(json.loads(streamed), {"body": value + "<think>"}, step)
+            self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"], [json.loads(streamed)], step)
 
 
 REAL = os.environ.get("BASALT_QWEN4_TEMPLATE")

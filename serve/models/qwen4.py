@@ -8,6 +8,7 @@ writes (`is_qwen4_template`).
 from __future__ import annotations
 
 import json
+import re
 
 from serve import frontend
 from serve.models.qwen import Qwen
@@ -16,13 +17,13 @@ from serve.models.qwen4_encoding import Qwen4ChatEncoder
 QWEN4_PROTOCOL = "qwen4"        # the value of the pack's CHAT_PROTOCOL_KEY
 # the control tokens the model's reference parser splits a reply on, by id; the parser reads them as their marks
 MARKED = ("<think>", "</think>", "<tool_call>", "</tool_call>")
-MARK = {tag: frontend.LITERAL_TAGS[tag] for tag in MARKED}
+# Ordinary UTF-8 can spell the prompt's private-use marks, but never a lone surrogate.
+MARK = {tag: chr(0xDC00 + i) for i, tag in enumerate(MARKED)}
 TAG_OF = {mark: tag for tag, mark in MARK.items()}
-# Precompute raw and JSON-escaped forms once; every mark is a non-ASCII private-use code point whose JSON escape starts
-# with \u, so plain ASCII tokens without \u need no replacement scan.
-_MARK_PAIRS = tuple((mark, json.dumps(mark)[1:-1], tag) for mark, tag in TAG_OF.items())
-_MARK_RAW = tuple((mark, tag) for mark, _, tag in _MARK_PAIRS)
-_MARK_ESCAPED = tuple((escaped, tag) for _, escaped, tag in _MARK_PAIRS)
+_ESCAPED = {json.dumps(mark)[1:-1]: tag for mark, tag in TAG_OF.items()}
+# The streamed argument scanner JSON-encodes each piece. Consume escaped backslashes and
+# whole surrogate pairs first so only a standalone escaped mark becomes a tag.
+_JSON_ESCAPE = re.compile(r"\\\\|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\u[0-9a-f]{4}")
 
 
 class Qwen4Template:
@@ -64,26 +65,14 @@ class Qwen4Template:
         return "".join(texts), plain, cuts[:-1]
 
 
-def _as_text(v):
-    """`v` (a string, or the JSON of one, or a call's arguments) with each mark back as its tag's text."""
+def _as_text(v, *, json_fragment=False):
+    """Restore the control tokens held as text. Only streamed arguments contain JSON escapes."""
     if isinstance(v, str):
-        if v.isascii():
-            if "\\u" not in v:
-                return v
-            for escaped, tag in _MARK_ESCAPED:
-                if escaped in v:
-                    v = v.replace(escaped, tag)
-            return v
-        if "\\u" not in v:
-            for mark, tag in _MARK_RAW:
-                if mark in v:
-                    v = v.replace(mark, tag)
-            return v
-        for mark, escaped, tag in _MARK_PAIRS:
-            if mark in v:
+        if not v.isascii():
+            for mark, tag in TAG_OF.items():
                 v = v.replace(mark, tag)
-            if escaped in v:
-                v = v.replace(escaped, tag)
+        if json_fragment and "\\udc0" in v:
+            v = _JSON_ESCAPE.sub(lambda m: _ESCAPED.get(m[0], m[0]), v)
         return v
     if isinstance(v, dict):
         return {_as_text(k): _as_text(x) for k, x in v.items()} if v else {}
@@ -98,7 +87,7 @@ def _event_text(e: frontend.Event) -> frontend.Event:
     if e.call is not None:
         e.call.name, e.call.arguments = _as_text(e.call.name), _as_text(e.call.arguments)
     if e.text:
-        e.text = _as_text(e.text)
+        e.text = _as_text(e.text, json_fragment=e.kind == "tool_args")
     return e
 
 
@@ -196,6 +185,9 @@ class Qwen4(Qwen):
 
     def template(self, source):
         return Qwen4Template()
+
+    def control_mark(self, tag):
+        return MARK[tag]
 
     def video_text(self, times, rows):
         # Qwen4's processor replaces only the marker's pad, so the template's own start and end stay around the groups

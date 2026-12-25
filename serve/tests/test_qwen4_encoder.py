@@ -116,6 +116,15 @@ class ReplyIdsTest(unittest.TestCase):
                 self.assertEqual(self.read([("Explaining. </think> is the end.", False), ("</think>", True), (prose, False)],
                                            stream_tools), ("Explaining. </think> is the end.", prose, []))
 
+    def test_private_use_bytes_cannot_frame_a_call_or_end_thinking(self):
+        body = "\U000f0e08" + self.CALL[1][0] + "\U000f0e07"
+        thought = "plan\U000f0e01\U000f0e02\n" + body
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.assertEqual(self.read([(body, False)], stream, thinking=False), ("", body, []))
+                self.assertEqual(self.read([(thought, False), ("</think>", True), ("answer", False)], stream),
+                                 (thought, "answer", []))
+
     def test_control_tokens_are_the_tags(self):
         for stream_tools in (True, False):
             with self.subTest(stream_tools=stream_tools):
