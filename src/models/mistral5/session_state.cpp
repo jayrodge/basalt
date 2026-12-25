@@ -309,6 +309,12 @@ std::vector<Session::CardKv> Session::kv_unmapped_by_card() const {
     return {{m_.device(), held}};
 }
 
+// FP8 and int8 rows have the same size. Tag both formats because an untagged file could hold either.
+bool Session::disk_identity_extra(std::string& out) const {
+    out = "kv " + std::to_string(static_cast<int>(m_.kv_fmt()));
+    return true;
+}
+
 // The running state: the DeltaProduct layers' kept states and convolution histories, and the MTP block's last final state.
 // It is the state at the conversation's settled position: a save first moves the kept state on by the last window's
 // kept rows.

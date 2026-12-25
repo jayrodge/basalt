@@ -135,7 +135,8 @@ If the startup log shows expert homes on the main card and long prompts fall bac
 - **Context:** the cache is small: the DeltaProduct state does not grow, and each attention layer (the MTP block's too) keeps
   one FP8 row of 528 bytes and one indexer row of 132 bytes a position. The pool's cells take about 6.4 KB a position:
   16,384 positions 106 MiB, 262,144 positions 1.6 GiB, 1,048,576 positions 6.4 GiB, besides 201 MiB of state a slot.
-  `--kv int8` stores the attention rows as int8 with the same scales and bytes instead of FP8. With one slot on one card
+  `--kv int8` stores the attention rows as int8 with the same scales and bytes instead of FP8. The disk conversation
+  cache reuses entries only with the same KV format. Older entries without a format are skipped. With one slot on one card
   or in tensor mode, automatic expert copies can use the space for cells beyond the default context until the conversation
   needs it. The engine checks that the full context fits at startup. Fixed placements and expert homes still reserve the
   full amount.
