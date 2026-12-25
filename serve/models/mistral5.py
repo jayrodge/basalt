@@ -21,8 +21,8 @@ import math
 import re
 
 from serve import frontend
-from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.tool_calls import Event, ToolCall, has_unpaired_surrogate
 
 BOS, EOS = "<s>", "</s>"
 INST, INST_END = "[INST]", "[/INST]"
@@ -275,7 +275,7 @@ class Mistral5Parser:
         # A missing quote can swallow another call header and accidentally form valid JSON.
         # Leave the whole span as text rather than executing either fragment.
         embedded = _EMBEDDED_CALL.search(marked)
-        if isinstance(args, dict) and not embedded:
+        if isinstance(args, dict) and not embedded and not has_unpaired_surrogate(raw):
             self.call_retry_prompt = None
             # A client cannot retract a streamed call if the arguments later turn out to be plain text.
             if self.stream_tools:

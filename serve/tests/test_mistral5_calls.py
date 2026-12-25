@@ -187,6 +187,7 @@ class Replies(Base):
     def test_malformed_arguments_are_only_text_even_in_a_stream(self):
         # Reject non-finite numbers even inside arrays or shadowed by a duplicate key.
         for raw in ('{"wait": "20}', '{"}', '{" }', '["Paris"]', '',
+                    r'{"city":["\ud800"]}', r'{"\udc00":1}', r'{"city":"\udc01","city":"Paris"}',
                     '{"x":NaN,"x":0}', '{"x":Infinity}', '{"x":-Infinity}', '{"x":[1e999]}'):
             with self.subTest(raw=raw):
                 text = '[TOOL_CALLS]get_weather[ARGS]' + raw
@@ -202,6 +203,14 @@ class Replies(Base):
         self.serve("[TOOL_CALLS]get_weather[ARGS]" + raw)
         self.assertEqual(self.streamed({"messages": self.MSG, "tools": TOOLS}),
                          ("", "", [("get_weather", raw)], "tool_calls"))
+
+    def test_paired_and_literal_surrogate_escapes_still_make_a_call(self):
+        raw = r'{"city":"\uD83D\ude80 \\udc00"}'
+        self.serve("[TOOL_CALLS]get_weather[ARGS]" + raw)
+        body = {"messages": self.MSG, "tools": TOOLS}
+        call = self.post(body)["choices"][0]["message"]["tool_calls"][0]
+        self.assertEqual(json.loads(call["function"]["arguments"]), json.loads(raw))
+        self.assertEqual(self.streamed(body), ("", "", [("get_weather", raw)], "tool_calls"))
 
     def test_valid_call_after_invalid_arguments_still_streams(self):
         bad = '[TOOL_CALLS]get_weather[ARGS]{"city":'

@@ -294,12 +294,23 @@ def _text_kinds(schema) -> tuple[bool, bool]:
     return text, null
 
 
+# json.loads accepts lone surrogates that cannot be sent as UTF-8. Skip literal
+# backslashes and complete pairs before looking for an unpaired escape.
+_SURROGATE = re.compile(r"\\\\|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|(\\ud[89a-f][0-9a-f]{2})", re.I)
+
+
+def has_unpaired_surrogate(raw: str) -> bool:
+    return "\\u" in raw and any(m[1] for m in _SURROGATE.finditer(raw))
+
+
 def _decode_param(value: str, schema) -> object:
     """A parameter's raw text as its declared value: kept as text when the schema allows a string (`null` is None only
     where null is a type), else JSON-decoded when it parses (text when it does not)."""
     text, null = _text_kinds(schema)
     if text:
         return None if null and value.strip() == "null" else value
+    if has_unpaired_surrogate(value):
+        return value
     try:
         decoded = json.loads(value)
     except ValueError:
