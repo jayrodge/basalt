@@ -156,7 +156,8 @@ class EngineBatch:
         place = self.admission.arrive()   # this request's place in the line for KV room
         yields, solo_again = 0, 0
         carry = [0, 0, 0]         # draft counts (accepted, offered) and windows of the runs before the current one
-        first, last0 = [], self.last   # reused prefix of the first run; `last` before this request's first DONE
+        first = []                     # [initial cached prefix, furthest prompt position] across this request's runs
+        last0 = self.last              # `last` before this request's first DONE
         self.read_ms = 0.0             # the prompt-read time of every run this request makes
         self.net_read = None           # ... and the time and tokens of the runs that report a net read
         try:
@@ -352,6 +353,7 @@ class EngineBatch:
                                 ctl_epoch = self.ctl_epoch
                             ok = yield from take_control(after_epoch=ctl_epoch)
                             if not ok:
+                                self._carry_run(carry, first, last0, True)  # cancelled while waiting to resume
                                 return
                             holding, born = True, self.gen
                             attach(match=slot_gen != born)

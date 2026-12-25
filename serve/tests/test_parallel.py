@@ -184,6 +184,43 @@ class GiveWayCancel(unittest.TestCase):
         self.assertIsNone(e._yielded, "the cancelled read's yield was left for the next admission")
         self.assertEqual([x.split()[:2] for x in self.sent if x.startswith("BGEN ")], [["BGEN", "1"]], self.sent)
 
+    def test_cancel_after_yield_counts_the_furthest_prompt_position(self):
+        from serve.service_core import prompt_tokens_seen, request_timings
+
+        # A read reaches 500. It can resume there or at an earlier checkpoint and read some tokens twice.
+        for resume, read, seen, waiting in ((500, 150, 650, False), (450, 150, 600, False),
+                                            (450, 20, 500, False), (500, 150, 650, True)):
+            with self.subTest(resume=resume, read=read, waiting=waiting):
+                e = self.engine([False, False], 1, None)
+                e.info["continuous"] = 1
+                runs = iter(((100, 400, (1, 500)), (resume, read, (1, 650) if waiting else None)))
+                take = e._take_control
+
+                def take_control(cancel, plen, after_epoch=None):
+                    if waiting and e.slot_held[1] == seen:   # cancelled in the queue after a second yield
+                        cancel.set()
+                        return False
+                    return (yield from take(cancel, plen, after_epoch))
+
+                def control(cancel, on_tok, **kw):
+                    cached, fresh, e._yielded = next(runs)
+                    e._parse_done(f"DONE 0 800 120.0 0.0 cancel 0 0 {cached} 0 0 0 0 0.0 {fresh} 0 0 100.0")
+                    e._ctl_result = ("badm", False)
+                    if e._yielded is None:
+                        cancel.set()
+                    return iter(())
+
+                e._control = control
+                e._take_control = take_control
+                list(e._generate_batched(list(range(800)), {"handle": 1, "gen": 1}, 800, 4, {},
+                                         threading.Event(), None, None, None))
+                self.assertEqual(e.last["reused"], 100)
+                self.assertEqual(prompt_tokens_seen(800, e.last), seen)
+                timing = request_timings(seen, 0, e.last)
+                self.assertEqual(timing["prompt_n"], seen - 100)
+                self.assertEqual(timing["read_ms"], 200.0)
+                self.assertEqual(timing["read_per_second"], (400 + read) / 0.2)
+
     def test_a_request_sent_back_to_wait_holds_its_prompt_again_before_freeing_the_old_one(self):
         """BWAIT, then room: the engine holds the prompt under a new handle before the old one is freed, so a read of it
         that gave way in a slot passes to the new handle instead of being let go."""
