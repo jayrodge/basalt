@@ -87,6 +87,15 @@ class StreamedCall(unittest.TestCase):
             self.assertEqual(json.loads(streamed), {name: want}, (name, value, step))
             self.assertEqual(calls[0].arguments, {name: want}, (name, value, step))
 
+    def test_unpaired_json_surrogate_stays_text(self):
+        for raw in (r'{"x": ["\uD800"]}', r'{"<think>": 1, "\udc00": 2}', r'"\ud800\ud800\udc00"'):
+            with self.subTest(raw=raw):
+                self.check("free", raw, raw)
+
+    def test_surrogate_pairs_and_escaped_backslashes_still_decode(self):
+        self.check("free", r'{"\uD800\udC00": ["\\udc00", "\\n"]}', {"\U00010000": [r"\udc00", r"\n"]})
+        self.check("free", r'"\\\ud83d\ude00"', "\\\U0001f600")
+
     def test_streamed_matches_final(self):
         self.check("path", "notes/x.txt", "notes/x.txt")
         self.check("path", "123", "123")
